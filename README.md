@@ -26,10 +26,18 @@ import (
 	"github.com/bowerbird-si/laravel-go-userstamps"
 )
 
-// The quick start: the README shows this example, and CI runs it.
 func Example() {
-	fmt.Println(userstamps.Version != "")
-	// Output: true
+	state := userstamps.NewStampState[int64](true)
+	author := int64(1)
+	editor := int64(2)
+
+	_, _ = state.ApplyCreating(func() (*int64, error) { return &author, nil })
+	_, _ = state.ApplyUpdating(func() (*int64, error) { return &editor, nil })
+	_, _ = state.ApplyDeleting(func() (*int64, error) { return &editor, nil })
+
+	fmt.Printf("created_by=%d updated_by=%d deleted_by=%d\n",
+		*state.CreatedBy, *state.UpdatedBy, *state.DeletedBy)
+	// Output: created_by=1 updated_by=2 deleted_by=2
 }
 ```
 
@@ -64,7 +72,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-userstamps/blob/main/
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-2 tests · 60 PHP fixtures (counted by `kit readme`)
+11 tests · 60 PHP fixtures · 1 fuzz target (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
