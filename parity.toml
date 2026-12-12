@@ -1,0 +1,277 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "wildside/userstamps"
+version = "4.0.0"
+commit = "c8481e12b07d5fefa833521153ba9517521de016"
+license = "MIT"
+url = "https://github.com/mattiverse/Laravel-Userstamps"
+
+[fixtures]
+# The fixtures come from their owner, the Rust port of wildside/userstamps.
+# `scripts/kit parity sync` copies them into `path`; ability ids are shared.
+count = 60
+source = "github.com/bowerbird-si/laravel-rust-userstamps@0c37d16809ba9bb356d6ff1aca74d6d7db6d5aa6:conformance/fixtures"
+path = "testdata/conformance"
+
+[parity]
+level = "partial"
+verified = 2026-12-12
+
+# ---------------------------------------------------------------------------
+# Model lifecycle stamping
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "stamping.create_sets_created_and_updated_by"
+upstream = "Creating::handle($model) sets created_by and updated_by when user is authenticated"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.create_unauthenticated_leaves_null"
+upstream = "Creating::handle($model) writes explicit NULL for created_by and updated_by when unauthenticated (overriding DB defaults)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.create_preserves_explicit_values"
+upstream = "Creating::handle($model) preserves pre-populated non-null created_by and updated_by"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.update_sets_updated_by_preserves_created_by"
+upstream = "Updating::handle($model) updates updated_by without changing created_by"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.update_unauthenticated_preserves_updated_by"
+upstream = "Updating::handle($model) leaves updated_by unchanged when no user is authenticated"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.soft_delete_sets_deleted_by"
+upstream = "Deleting::handle($model) sets deleted_by on soft delete when user is authenticated"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.soft_delete_unauthenticated_leaves_deleted_by_null"
+upstream = "Deleting::handle($model) leaves deleted_by null on soft delete when unauthenticated"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.soft_delete_preserves_updated_by"
+upstream = "Deleting::handle($model) saves deleted_by without firing update listeners"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.soft_delete_preserves_explicit_deleted_by"
+upstream = "Deleting::handle($model) preserves pre-populated non-null deleted_by"
+status = "planned"
+core = false
+
+[[ability]]
+id = "stamping.soft_delete_dirty_attributes"
+upstream = "Deleting::handle($model) calls $model->save() flushing unrelated dirty Eloquent attributes"
+status = "planned"
+core = false
+
+[[ability]]
+id = "stamping.restore_clears_deleted_by"
+upstream = "Restoring::handle($model) clears deleted_by on restore and saves"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stamping.force_delete"
+upstream = "Deleting::handle($model) during Model::forceDelete()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "lifecycle.boot_and_register_listeners"
+upstream = "Userstamps::bootUserstamps() and Userstamps::registerListeners()"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# Column configuration
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "columns.default_names"
+upstream = "getCreatedByColumn(), getUpdatedByColumn(), getDeletedByColumn() defaults"
+status = "planned"
+core = true
+
+[[ability]]
+id = "columns.custom_names"
+upstream = "CREATED_BY, UPDATED_BY, DELETED_BY custom column name constants"
+status = "planned"
+core = true
+
+[[ability]]
+id = "columns.null_disables_stamping"
+upstream = "CREATED_BY, UPDATED_BY, DELETED_BY set to null disable stamping"
+status = "planned"
+core = true
+
+[[ability]]
+id = "columns.standard_deleted_by_getter"
+upstream = "Userstamps::getDeletedByColumn() returns 'deleted_by' even without SoftDeletes"
+status = "planned"
+core = false
+
+# ---------------------------------------------------------------------------
+# Stamping control and soft-delete detection
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "control.stop_and_start_userstamping"
+upstream = "stopUserstamping(), startUserstamping(), isUserstamping()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "control.per_instance_same_key_isolation"
+upstream = "Two distinct PHP model objects for the same primary key have independent $userstamping flags"
+status = "planned"
+core = false
+
+[[ability]]
+id = "control.using_soft_deletes"
+upstream = "Userstamps::usingSoftDeletes()"
+status = "planned"
+core = false
+
+# ---------------------------------------------------------------------------
+# User ID resolver
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "resolver.default_auth_id"
+upstream = "Userstamps::getUserId() defaulting to Auth::id()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "resolver.custom_resolve_using"
+upstream = "Userstamps::resolveUsing(callable $callback)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "resolver.evaluation_count"
+upstream = "Userstamps::getUserId() called once per unfilled column in Creating and twice in Updating"
+status = "planned"
+core = false
+
+# ---------------------------------------------------------------------------
+# Relationships
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "relations.creator"
+upstream = "Userstamps::creator(): BelongsTo"
+status = "planned"
+core = true
+
+[[ability]]
+id = "relations.editor"
+upstream = "Userstamps::editor(): BelongsTo"
+status = "planned"
+core = true
+
+[[ability]]
+id = "relations.destroyer"
+upstream = "Userstamps::destroyer(): BelongsTo"
+status = "planned"
+core = true
+
+[[ability]]
+id = "relations.user_class"
+upstream = "Userstamps::getUserClass() via config('auth.providers.users.model')"
+status = "planned"
+core = false
+
+[[ability]]
+id = "relations.null_column_fallback"
+upstream = "creator()/editor()/destroyer() with null column constant falls back to Eloquent's inferred *_id foreign key"
+status = "planned"
+core = false
+
+# ---------------------------------------------------------------------------
+# Bulk query helpers
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "query.update_with_userstamps"
+upstream = "Builder::updateWithUserstamps($values)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "query.delete_with_userstamps"
+upstream = "Builder::deleteWithUserstamps()"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# Schema Blueprint migration helpers
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "migration.userstamps"
+upstream = "Blueprint::userstamps()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "migration.userstamp_soft_deletes"
+upstream = "Blueprint::userstampSoftDeletes()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "migration.drop_userstamps"
+upstream = "Blueprint::dropUserstamps()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "migration.drop_userstamp_soft_deletes"
+upstream = "Blueprint::dropUserstampSoftDeletes()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "migration.userstamps_uuid"
+upstream = "Blueprint::userstampsUuid()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "migration.userstamps_uuid_soft_deletes"
+upstream = "Blueprint::userstampsUuidSoftDeletes()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "migration.drop_userstamps_uuid"
+upstream = "Blueprint::dropUserstampsUuid()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "migration.drop_userstamps_uuid_soft_deletes"
+upstream = "Blueprint::dropUserstampsUuidSoftDeletes()"
+status = "planned"
+core = false
