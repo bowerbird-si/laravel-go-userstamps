@@ -1,7 +1,7 @@
 # laravel-go-userstamps
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-userstamps/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-userstamps/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-userstamps/blob/main/docs/index.md) [![PHP parity: partial](https://img.shields.io/badge/parity-partial%20%C2%B7%2060%20fixtures-yellow?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-userstamps/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-userstamps/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-userstamps/blob/main/docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2060%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
 Go port of [`wildside/userstamps`](https://github.com/mattiverse/Laravel-Userstamps): automatically maintain `created_by`, `updated_by`, and `deleted_by` columns on Laravel for Go models.
@@ -50,7 +50,7 @@ Follows [wildside/userstamps](https://github.com/mattiverse/Laravel-Userstamps) 
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| partial | 38 | 0 | 0 | 38 | 60 | 2026-12-12 |
+| full | 38 | 34 | 4 | 0 | 60 | 2026-12-12 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-userstamps/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -68,11 +68,11 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-userstamps/blob/main/
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-userstamps` | none | — | — | 1.27 |
+| `github.com/bowerbird-si/laravel-go-userstamps` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-11 tests · 60 PHP fixtures · 1 fuzz target (counted by `kit readme`)
+24 tests · 60 PHP fixtures · 1 fuzz target (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

@@ -17,7 +17,7 @@ source = "github.com/bowerbird-si/laravel-rust-userstamps@0c37d16809ba9bb356d6ff
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-12
 
 # ---------------------------------------------------------------------------
@@ -27,80 +27,151 @@ verified = 2026-12-12
 [[ability]]
 id = "stamping.create_sets_created_and_updated_by"
 upstream = "Creating::handle($model) sets created_by and updated_by when user is authenticated"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:create-authenticated",
+]
 
 [[ability]]
 id = "stamping.create_unauthenticated_leaves_null"
 upstream = "Creating::handle($model) writes explicit NULL for created_by and updated_by when unauthenticated (overriding DB defaults)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:create-guest",
+  "testdata/conformance/lifecycle.json#lifecycle:create-guest-overrides-column-default",
+]
 
 [[ability]]
 id = "stamping.create_preserves_explicit_values"
 upstream = "Creating::handle($model) preserves pre-populated non-null created_by and updated_by"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:create-preserves-explicit-both",
+  "testdata/conformance/lifecycle.json#lifecycle:create-preserves-explicit-created-only",
+  "testdata/conformance/lifecycle.json#lifecycle:create-preserves-explicit-updated-only",
+]
 
 [[ability]]
 id = "stamping.update_sets_updated_by_preserves_created_by"
 upstream = "Updating::handle($model) updates updated_by without changing created_by"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:update-authenticated",
+  "testdata/conformance/lifecycle.json#lifecycle:update-noop-unchanged-attributes",
+]
 
 [[ability]]
 id = "stamping.update_unauthenticated_preserves_updated_by"
 upstream = "Updating::handle($model) leaves updated_by unchanged when no user is authenticated"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:update-guest-preserves-updated-by",
+]
 
 [[ability]]
 id = "stamping.soft_delete_sets_deleted_by"
 upstream = "Deleting::handle($model) sets deleted_by on soft delete when user is authenticated"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:soft-delete-authenticated",
+]
 
 [[ability]]
 id = "stamping.soft_delete_unauthenticated_leaves_deleted_by_null"
 upstream = "Deleting::handle($model) leaves deleted_by null on soft delete when unauthenticated"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:soft-delete-guest",
+]
 
 [[ability]]
 id = "stamping.soft_delete_preserves_updated_by"
 upstream = "Deleting::handle($model) saves deleted_by without firing update listeners"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:soft-delete-preserves-updated-by",
+]
 
 [[ability]]
 id = "stamping.soft_delete_preserves_explicit_deleted_by"
 upstream = "Deleting::handle($model) preserves pre-populated non-null deleted_by"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:soft-delete-preserves-explicit-deleted-by",
+]
 
 [[ability]]
 id = "stamping.soft_delete_dirty_attributes"
 upstream = "Deleting::handle($model) calls $model->save() flushing unrelated dirty Eloquent attributes"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go 0.3 models are plain structs without `$original` dirty tracking, so `SoftDelete` writes only `deleted_at`, `deleted_by`, and `updated_at` guarded by `deleted_at IS NULL`; callers persist field edits explicitly via `model.Update` or `model.Save`."
 
 [[ability]]
 id = "stamping.restore_clears_deleted_by"
 upstream = "Restoring::handle($model) clears deleted_by on restore and saves"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:restore-same-user",
+  "testdata/conformance/lifecycle.json#lifecycle:restore-different-user",
+  "testdata/conformance/lifecycle.json#lifecycle:restore-guest",
+  "testdata/conformance/lifecycle.json#lifecycle:restore-when-stopped",
+  "testdata/conformance/lifecycle.json#lifecycle:restore-untrashed-clean-preserves-updated-by",
+]
 
 [[ability]]
 id = "stamping.force_delete"
 upstream = "Deleting::handle($model) during Model::forceDelete()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "laraveluserstamps/adapter_test.go::TestModelDeleteHookStampsBeforeDelete",
+  "testdata/conformance/lifecycle.json#lifecycle:force-delete-authenticated",
+  "testdata/conformance/lifecycle.json#lifecycle:force-delete-after-soft-delete",
+  "testdata/conformance/lifecycle.json#lifecycle:force-delete-trigger-sees-deleted-by",
+]
 
 [[ability]]
 id = "lifecycle.boot_and_register_listeners"
 upstream = "Userstamps::bootUserstamps() and Userstamps::registerListeners()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:create-authenticated",
+]
 
 # ---------------------------------------------------------------------------
 # Column configuration
@@ -109,26 +180,49 @@ core = true
 [[ability]]
 id = "columns.default_names"
 upstream = "getCreatedByColumn(), getUpdatedByColumn(), getDeletedByColumn() defaults"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestColumnsAndResolverFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBColumnsAndResolverFixturesMatchPHP",
+  "testdata/conformance/columns-and-resolver.json#columns:default-names",
+]
 
 [[ability]]
 id = "columns.custom_names"
 upstream = "CREATED_BY, UPDATED_BY, DELETED_BY custom column name constants"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestColumnsAndResolverFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBColumnsAndResolverFixturesMatchPHP",
+  "testdata/conformance/columns-and-resolver.json#columns:custom-names-full-lifecycle",
+]
 
 [[ability]]
 id = "columns.null_disables_stamping"
 upstream = "CREATED_BY, UPDATED_BY, DELETED_BY set to null disable stamping"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestColumnsAndResolverFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBColumnsAndResolverFixturesMatchPHP",
+  "testdata/conformance/columns-and-resolver.json#columns:all-null-disables-stamping",
+  "testdata/conformance/columns-and-resolver.json#columns:null-created-only",
+  "testdata/conformance/columns-and-resolver.json#columns:null-updated-only",
+  "testdata/conformance/columns-and-resolver.json#columns:null-deleted-only",
+]
 
 [[ability]]
 id = "columns.standard_deleted_by_getter"
 upstream = "Userstamps::getDeletedByColumn() returns 'deleted_by' even without SoftDeletes"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:create-authenticated",
+]
 
 # ---------------------------------------------------------------------------
 # Stamping control and soft-delete detection
@@ -137,20 +231,37 @@ core = false
 [[ability]]
 id = "control.stop_and_start_userstamping"
 upstream = "stopUserstamping(), startUserstamping(), isUserstamping()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "laraveluserstamps/adapter_test.go::TestContextSuppressionAndGoroutineIsolation",
+  "testdata/conformance/lifecycle.json#lifecycle:stop-userstamping-update-and-delete",
+  "testdata/conformance/lifecycle.json#lifecycle:stop-then-start-userstamping",
+  "testdata/conformance/lifecycle.json#lifecycle:stop-before-create",
+]
 
 [[ability]]
 id = "control.per_instance_same_key_isolation"
 upstream = "Two distinct PHP model objects for the same primary key have independent $userstamping flags"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "userstamps_test.go::TestControlPerInstanceIsolationAndJSONIgnored",
+  "laraveluserstamps/adapter_test.go::TestPerInstanceSameKeyIsolation",
+]
 
 [[ability]]
 id = "control.using_soft_deletes"
 upstream = "Userstamps::usingSoftDeletes()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestLifecycleFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "testdata/conformance/lifecycle.json#lifecycle:hard-delete-standard-model",
+]
 
 # ---------------------------------------------------------------------------
 # User ID resolver
@@ -159,20 +270,39 @@ core = false
 [[ability]]
 id = "resolver.default_auth_id"
 upstream = "Userstamps::getUserId() defaulting to Auth::id()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestColumnsAndResolverFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBColumnsAndResolverFixturesMatchPHP",
+  "laraveluserstamps/adapter_test.go::TestLaravelPackageAppIsolationAndHTTPRouteGuards",
+  "testdata/conformance/columns-and-resolver.json#resolver:default-auth-id",
+]
 
 [[ability]]
 id = "resolver.custom_resolve_using"
 upstream = "Userstamps::resolveUsing(callable $callback)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestColumnsAndResolverFixturesMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBColumnsAndResolverFixturesMatchPHP",
+  "laraveluserstamps/adapter_test.go::TestLaravelPackageAppIsolationAndHTTPRouteGuards",
+  "testdata/conformance/columns-and-resolver.json#resolver:custom-int-overrides-auth",
+  "testdata/conformance/columns-and-resolver.json#resolver:custom-string-uuid",
+  "testdata/conformance/columns-and-resolver.json#resolver:custom-returns-null-overrides-auth",
+]
 
 [[ability]]
 id = "resolver.evaluation_count"
 upstream = "Userstamps::getUserId() called once per unfilled column in Creating and twice in Updating"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Go evaluates the user ID resolver at most once per write operation (and zero times on create when all enabled creation stamps are explicit), avoiding redundant lookups and inconsistent mid-operation results."
+tests = [
+  "userstamps_test.go::TestResolverEvaluatedAtMostOnceAndSkippedWhenExplicit",
+  "laraveluserstamps/adapter_test.go::TestResolverEvaluationCountInDB",
+]
 
 # ---------------------------------------------------------------------------
 # Relationships
@@ -181,32 +311,53 @@ core = false
 [[ability]]
 id = "relations.creator"
 upstream = "Userstamps::creator(): BelongsTo"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laraveluserstamps/conformance_db_test.go::TestDBRelationsFixturesMatchPHP",
+  "testdata/conformance/relations.json#relations:creator-editor-same-user",
+  "testdata/conformance/relations.json#relations:custom-columns",
+]
 
 [[ability]]
 id = "relations.editor"
 upstream = "Userstamps::editor(): BelongsTo"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laraveluserstamps/conformance_db_test.go::TestDBRelationsFixturesMatchPHP",
+  "testdata/conformance/relations.json#relations:creator-editor-different-users",
+  "testdata/conformance/relations.json#relations:custom-columns",
+]
 
 [[ability]]
 id = "relations.destroyer"
 upstream = "Userstamps::destroyer(): BelongsTo"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laraveluserstamps/conformance_db_test.go::TestDBRelationsFixturesMatchPHP",
+  "testdata/conformance/relations.json#relations:destroyer-after-soft-delete",
+  "testdata/conformance/relations.json#relations:destroyer-cleared-on-restore",
+  "testdata/conformance/relations.json#relations:null-when-unauthenticated",
+]
 
 [[ability]]
 id = "relations.user_class"
 upstream = "Userstamps::getUserClass() via config('auth.providers.users.model')"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go relationships are statically typed on the user model struct (`*User` with `model:\"belongs_to,foreign_key=...\"` or generic `Creator[User]`) rather than resolved from a PHP class-name string in config."
 
 [[ability]]
 id = "relations.null_column_fallback"
 upstream = "creator()/editor()/destroyer() with null column constant falls back to Eloquent's inferred *_id foreign key"
-status = "planned"
+status = "diverged"
 core = false
+reason = "In Go, disabling a stamp column (`CreatedBy: \"\"`) marks that column absent and returns `(nil, nil)` from `Creator`, `Editor`, and `Destroyer` instead of implicitly guessing a `*_id` foreign key."
+tests = [
+  "laraveluserstamps/adapter_test.go::TestInvalidUserIDAndDisabledColumnBehavior",
+]
 
 # ---------------------------------------------------------------------------
 # Bulk query helpers
@@ -215,14 +366,33 @@ core = false
 [[ability]]
 id = "query.update_with_userstamps"
 upstream = "Builder::updateWithUserstamps($values)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestQueryScopePlansMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBQueryScopeFixturesMatchPHP",
+  "testdata/conformance/query-scope.json#query:update-with-userstamps-authenticated",
+  "testdata/conformance/query-scope.json#query:update-with-userstamps-unauthenticated",
+  "testdata/conformance/query-scope.json#query:update-with-userstamps-custom-columns",
+  "testdata/conformance/query-scope.json#query:update-with-userstamps-multiple-rows",
+]
 
 [[ability]]
 id = "query.delete_with_userstamps"
 upstream = "Builder::deleteWithUserstamps()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestQueryScopePlansMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBQueryScopeFixturesMatchPHP",
+  "testdata/conformance/query-scope.json#query:delete-with-userstamps-soft-deletes",
+  "testdata/conformance/query-scope.json#query:delete-with-userstamps-preserves-updated-by",
+  "testdata/conformance/query-scope.json#query:delete-with-userstamps-unauthenticated",
+  "testdata/conformance/query-scope.json#query:delete-with-userstamps-custom-columns",
+  "testdata/conformance/query-scope.json#query:delete-with-userstamps-with-resolver",
+  "testdata/conformance/query-scope.json#query:delete-with-userstamps-with-trashed",
+  "testdata/conformance/query-scope.json#query:delete-with-userstamps-hard-delete-stamps-before-delete",
+]
 
 # ---------------------------------------------------------------------------
 # Schema Blueprint migration helpers
@@ -231,47 +401,87 @@ core = true
 [[ability]]
 id = "migration.userstamps"
 upstream = "Blueprint::userstamps()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:userstamps",
+]
 
 [[ability]]
 id = "migration.userstamp_soft_deletes"
 upstream = "Blueprint::userstampSoftDeletes()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:userstamp-soft-deletes",
+]
 
 [[ability]]
 id = "migration.drop_userstamps"
 upstream = "Blueprint::dropUserstamps()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:drop-userstamps",
+]
 
 [[ability]]
 id = "migration.drop_userstamp_soft_deletes"
 upstream = "Blueprint::dropUserstampSoftDeletes()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:drop-userstamp-soft-deletes",
+]
 
 [[ability]]
 id = "migration.userstamps_uuid"
 upstream = "Blueprint::userstampsUuid()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:userstamps-uuid",
+]
 
 [[ability]]
 id = "migration.userstamps_uuid_soft_deletes"
 upstream = "Blueprint::userstampsUuidSoftDeletes()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:userstamps-uuid-soft-deletes",
+]
 
 [[ability]]
 id = "migration.drop_userstamps_uuid"
 upstream = "Blueprint::dropUserstampsUuid()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:drop-userstamps-uuid",
+]
 
 [[ability]]
 id = "migration.drop_userstamps_uuid_soft_deletes"
 upstream = "Blueprint::dropUserstampsUuidSoftDeletes()"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestMigrationSpecsMatchPHP",
+  "laraveluserstamps/conformance_db_test.go::TestDBMigrationFixturesMatchPHP",
+  "testdata/conformance/migrations.json#migration:drop-userstamps-uuid-soft-deletes",
+]
