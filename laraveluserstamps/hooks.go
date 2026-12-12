@@ -25,14 +25,25 @@ import (
 //   - Preserves explicit non-nil CreatedBy and UpdatedBy values.
 //   - Evaluates the actor resolver at most once (zero times when all enabled
 //     creation stamps are already populated).
+//   - Converts both created_by and updated_by before mutating either field so a
+//     conversion error leaves m completely untouched.
 //   - Leaves unfilled pointer fields nil when unauthenticated, so model.Create
 //     writes explicit SQL NULL (overriding database column defaults).
+//
+// Note: go.laravel.com/model.Create reads struct fields directly after
+// CreatingHook returns. If the SQL INSERT itself fails after CreatingHook
+// populated stamp fields, retry from a fresh struct value (or clear the
+// auto-populated stamp fields) so the next attempt does not treat them as
+// caller-supplied explicit stamps.
 //
 // PHP equivalent: Mattiverse\Userstamps\Listeners\Creating::handle().
 func Creating(ctx context.Context, m any) error {
 	meta, elem, err := inspectModelPtr(m)
 	if err != nil {
 		return err
+	}
+	if meta.softDeleteErr != nil {
+		return meta.softDeleteErr
 	}
 	cfg, err := ColumnsOf(ctx, m)
 	if err != nil {
@@ -42,25 +53,26 @@ func Creating(ctx context.Context, m any) error {
 		return nil
 	}
 
-	createdField, err := meta.fieldOf(elem, cfg.CreatedBy)
+	createdPeek, _, err := meta.peekField(elem, cfg.CreatedBy)
 	if err != nil {
 		return err
 	}
-	needCreated := isStampUnset(createdField)
+	needCreated := isStampUnset(createdPeek)
+	createdType := meta.fieldTypes[cfg.CreatedBy]
 
 	var (
-		updatedField reflect.Value
-		hasUpdated   bool
-		needUpdated  bool
+		hasUpdated  bool
+		needUpdated bool
+		updatedType reflect.Type
 	)
 	if cfg.UpdatedBy != "" {
-		uf, err := meta.fieldOf(elem, cfg.UpdatedBy)
+		updatedPeek, _, err := meta.peekField(elem, cfg.UpdatedBy)
 		if err != nil {
 			return err
 		}
-		updatedField = uf
 		hasUpdated = true
-		needUpdated = isStampUnset(uf)
+		needUpdated = isStampUnset(updatedPeek)
+		updatedType = meta.fieldTypes[cfg.UpdatedBy]
 	}
 
 	if !needCreated && !needUpdated {
@@ -75,23 +87,42 @@ func Creating(ctx context.Context, m any) error {
 		return nil
 	}
 
+	// Stage both conversions before mutating either field on m so an invalid
+	// conversion error cannot partially mutate m before returning an error.
+	var (
+		createdVal reflect.Value
+		setCreated bool
+		updatedVal reflect.Value
+		setUpdated bool
+	)
 	if needCreated {
-		cv, ok, err := convertUserID(rawActor, createdField.Type())
+		cv, ok, err := convertUserID(rawActor, createdType)
 		if err != nil {
 			return err
 		}
-		if ok {
-			createdField.Set(cv)
-		}
+		createdVal, setCreated = cv, ok
 	}
 	if needUpdated && hasUpdated {
-		uv, ok, err := convertUserID(rawActor, updatedField.Type())
+		uv, ok, err := convertUserID(rawActor, updatedType)
 		if err != nil {
 			return err
 		}
-		if ok {
-			updatedField.Set(uv)
+		updatedVal, setUpdated = uv, ok
+	}
+
+	if setCreated {
+		cf, err := meta.fieldOf(elem, cfg.CreatedBy)
+		if err != nil {
+			return err
 		}
+		cf.Set(createdVal)
+	}
+	if setUpdated {
+		uf, err := meta.fieldOf(elem, cfg.UpdatedBy)
+		if err != nil {
+			return err
+		}
+		uf.Set(updatedVal)
 	}
 	return nil
 }
@@ -115,6 +146,9 @@ func Updating(ctx context.Context, m any, values db.Values) error {
 	if err != nil {
 		return err
 	}
+	if meta.softDeleteErr != nil {
+		return meta.softDeleteErr
+	}
 	cfg, err := ColumnsOf(ctx, m)
 	if err != nil {
 		return err
@@ -123,10 +157,10 @@ func Updating(ctx context.Context, m any, values db.Values) error {
 		return nil
 	}
 
-	updatedField, err := meta.fieldOf(elem, cfg.UpdatedBy)
-	if err != nil {
+	if _, _, err := meta.peekField(elem, cfg.UpdatedBy); err != nil {
 		return err
 	}
+	updatedType := meta.fieldTypes[cfg.UpdatedBy]
 
 	rawActor, err := ResolveUserID(ctx)
 	if err != nil {
@@ -136,7 +170,7 @@ func Updating(ctx context.Context, m any, values db.Values) error {
 		return nil
 	}
 
-	uv, ok, err := convertUserID(rawActor, updatedField.Type())
+	uv, ok, err := convertUserID(rawActor, updatedType)
 	if err != nil {
 		return err
 	}
@@ -153,19 +187,25 @@ func Updating(ctx context.Context, m any, values db.Values) error {
 //		return laraveluserstamps.Deleting(ctx, p)
 //	}
 //
-// Behaviour matches wildside/userstamps Deleting::handle:
+// Behaviour matches wildside/userstamps Deleting::handle with DB-truth safety:
 //   - Only runs when [UsingSoftDeletes](m) is true.
 //   - No-op when userstamping is paused or DeletedBy is disabled ("").
-//   - Preserves an explicit non-nil DeletedBy on m or an existing non-null
-//     deleted_by in the database without calling the resolver.
-//   - Runs inside model.Delete's transaction so AFTER DELETE triggers observe
-//     OLD.deleted_by, and never fires UpdatingHook (preserving updated_by).
+//   - Always checks the database row first: an existing non-null deleted_by in
+//     the database takes precedence over a stale in-memory value or new actor.
+//   - When the database deleted_by is NULL, writes an explicit in-memory
+//     DeletedBy if set, otherwise resolves the current actor once and stamps
+//     with WHERE <id> = ? AND <deleted_by> IS NULL.
+//   - Defers in-memory DeletedBy updates via db.AfterCommit so a rolled-back
+//     DELETE never leaves a stale actor on m.
 //
 // PHP equivalent: Mattiverse\Userstamps\Listeners\Deleting::handle().
 func Deleting(ctx context.Context, m any) error {
 	meta, elem, err := inspectModelPtr(m)
 	if err != nil {
 		return err
+	}
+	if meta.softDeleteErr != nil {
+		return meta.softDeleteErr
 	}
 	cfg, err := ColumnsOf(ctx, m)
 	if err != nil {
@@ -178,61 +218,115 @@ func Deleting(ctx context.Context, m any) error {
 	if err != nil {
 		return err
 	}
-	deletedField, err := meta.fieldOf(elem, cfg.DeletedBy)
+	deletedPeek, _, err := meta.peekField(elem, cfg.DeletedBy)
 	if err != nil {
 		return err
 	}
+	deletedType := meta.fieldTypes[cfg.DeletedBy]
 
-	if !isStampUnset(deletedField) {
-		_, err := db.Table(meta.table).
-			Where(meta.keyField.Column, "=", keyVal).
-			Update(ctx, db.Values{cfg.DeletedBy: deletedField.Interface()})
+	persistedVal, hasPersisted, found, err := stampPreDeleteInTx(ctx, meta, cfg.DeletedBy, keyVal, deletedPeek, deletedType)
+	if err != nil || !found || !hasPersisted {
 		return err
 	}
 
-	// Check DB truth so a stale struct copy does not overwrite an earlier
-	// soft-deleter's deleted_by.
+	return db.AfterCommit(ctx, func(context.Context) error {
+		df, err := meta.fieldOf(elem, cfg.DeletedBy)
+		if err != nil {
+			return err
+		}
+		df.Set(persistedVal)
+		return nil
+	})
+}
+
+// stampPreDeleteInTx ensures the database row has deleted_by stamped before a
+// hard delete inside the active transaction, giving existing database truth
+// precedence over stale in-memory values and returning the true persisted value.
+func stampPreDeleteInTx(
+	ctx context.Context,
+	meta *modelMeta,
+	deletedByCol string,
+	keyVal any,
+	inMemField reflect.Value,
+	fieldType reflect.Type,
+) (persisted reflect.Value, hasPersisted bool, found bool, err error) {
 	var existing any
 	err = db.Table(meta.table).
-		Select(cfg.DeletedBy).
+		Select(deletedByCol).
 		Where(meta.keyField.Column, "=", keyVal).
 		FirstInto(ctx, &existing)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return reflect.Value{}, false, false, nil
 	}
 	if err != nil {
-		return err
-	}
-	if existing != nil {
-		if dv, ok, convErr := convertUserID(existing, deletedField.Type()); convErr == nil && ok {
-			deletedField.Set(dv)
-		}
-		return nil
+		return reflect.Value{}, false, false, err
 	}
 
-	rawActor, err := ResolveUserID(ctx)
-	if err != nil {
-		return err
+	// Existing DB truth always takes precedence over a stale in-memory value
+	// or a new actor so a prior deleter is never overwritten.
+	if existing != nil {
+		dv, ok, convErr := convertUserID(existing, fieldType)
+		if convErr != nil {
+			return reflect.Value{}, false, true, convErr
+		}
+		return dv, ok, true, nil
 	}
-	if rawActor == nil {
-		return nil
+
+	// DB deleted_by is currently NULL: prefer explicit in-memory DeletedBy if set,
+	// else resolve actor once.
+	var candidate reflect.Value
+	var hasCandidate bool
+	if !isStampUnset(inMemField) {
+		candidate = inMemField
+		hasCandidate = true
+	} else {
+		rawActor, err := ResolveUserID(ctx)
+		if err != nil {
+			return reflect.Value{}, false, true, err
+		}
+		if rawActor != nil {
+			dv, ok, err := convertUserID(rawActor, fieldType)
+			if err != nil {
+				return reflect.Value{}, false, true, err
+			}
+			candidate, hasCandidate = dv, ok
+		}
 	}
-	dv, ok, err := convertUserID(rawActor, deletedField.Type())
-	if err != nil {
-		return err
+
+	if !hasCandidate {
+		return reflect.Value{}, false, true, nil
 	}
-	if !ok {
-		return nil
-	}
+
 	affected, err := db.Table(meta.table).
 		Where(meta.keyField.Column, "=", keyVal).
-		WhereNull(cfg.DeletedBy).
-		Update(ctx, db.Values{cfg.DeletedBy: dv.Interface()})
+		WhereNull(deletedByCol).
+		Update(ctx, db.Values{deletedByCol: candidate.Interface()})
 	if err != nil {
-		return err
+		return reflect.Value{}, false, true, err
 	}
 	if affected > 0 {
-		deletedField.Set(dv)
+		return candidate, true, true, nil
 	}
-	return nil
+
+	// Another concurrent writer stamped deleted_by between our SELECT and UPDATE;
+	// re-read the winning DB value so the model reflects persisted truth.
+	var winner any
+	err = db.Table(meta.table).
+		Select(deletedByCol).
+		Where(meta.keyField.Column, "=", keyVal).
+		FirstInto(ctx, &winner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return reflect.Value{}, false, false, nil
+	}
+	if err != nil {
+		return reflect.Value{}, false, true, err
+	}
+	if winner == nil {
+		return reflect.Value{}, false, true, nil
+	}
+	dv, ok, convErr := convertUserID(winner, fieldType)
+	if convErr != nil {
+		return reflect.Value{}, false, true, convErr
+	}
+	return dv, ok, true, nil
 }

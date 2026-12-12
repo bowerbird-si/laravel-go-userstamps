@@ -20,7 +20,9 @@ type Controller interface {
 // Because Control contains only an unexported field, database scanners (such as
 // go.laravel.com/db and go.laravel.com/model) and encoding/json ignore it
 // automatically, and two struct copies with the same primary key maintain
-// independent stamping state just like PHP model instances.
+// independent stamping state just like PHP model instances. Like any plain Go
+// model struct, concurrent writes to the same struct pointer require external
+// synchronization.
 //
 // PHP equivalent: $userstamping, isUserstamping(), stopUserstamping(), and
 // startUserstamping() on Mattiverse\Userstamps\Traits\Userstamps.

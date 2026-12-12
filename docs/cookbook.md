@@ -22,7 +22,7 @@ route.Middleware(auth.Via(func(r *web.Request) (*User, error) {
 	var input struct {
 		Title string `json:"title"`
 	}
-	if err := r.DecodeJSON(&input); err != nil {
+	if err := r.JSONInto(&input); err != nil {
 		return web.Fail(err)
 	}
 

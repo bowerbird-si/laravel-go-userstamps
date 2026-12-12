@@ -26,7 +26,7 @@ type ColumnConfigurer interface {
 // SoftDeleter is an optional interface implemented by models to explicitly
 // declare whether soft deletes are enabled. Models that do not implement
 // SoftDeleter are treated as soft-deleting automatically when they declare a
-// deleted_at *time.Time column field (or custom [DeletedAtColumn]).
+// deleted_at *time.Time column field (or custom [DeletedAtColumnConfigurer]).
 //
 // PHP equivalent: Mattiverse\Userstamps\Traits\Userstamps::usingSoftDeletes().
 type SoftDeleter interface {
@@ -35,23 +35,28 @@ type SoftDeleter interface {
 
 // DeletedAtColumnConfigurer is an optional interface implemented by models that
 // use a custom soft-delete timestamp column name instead of "deleted_at".
+//
+// The returned column name must pass [userstamps.ValidateColumnName] and match
+// a *time.Time field on the model struct; invalid metadata fails closed so a
+// soft-deleting model can never silently fall back to hard deletes.
 type DeletedAtColumnConfigurer interface {
 	DeletedAtColumn() string
 }
 
 type modelMeta struct {
-	typ           reflect.Type
-	table         string
-	keyField      db.Field
-	hasKey        bool
-	byColumn      map[string]db.Field
-	fieldTypes    map[string]reflect.Type
-	updatedAtCol  string
-	hasUpdatedAt  bool
-	deletedAtCol  string
-	hasDeletedAt  bool
-	softDeletes   bool
-	columnsGetter bool
+	typ              reflect.Type
+	table            string
+	keyField         db.Field
+	hasKey           bool
+	byColumn         map[string]db.Field
+	fieldTypes       map[string]reflect.Type
+	updatedAtCol     string
+	hasUpdatedAt     bool
+	deletedAtCol     string
+	hasDeletedAt     bool
+	softDeletes      bool
+	explicitDelAtCol bool
+	softDeleteErr    error
 }
 
 var metaCache sync.Map // reflect.Type -> *modelMeta
@@ -78,12 +83,13 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 		m.table = named.TableName()
 	}
 	if dac, ok := zeroPtr.(DeletedAtColumnConfigurer); ok {
-		if col := dac.DeletedAtColumn(); col != "" {
+		m.explicitDelAtCol = true
+		col := dac.DeletedAtColumn()
+		if err := userstamps.ValidateColumnName(col); err != nil {
+			m.softDeleteErr = fmt.Errorf("model %s DeletedAtColumn: %w", t.Name(), err)
+		} else {
 			m.deletedAtCol = col
 		}
-	}
-	if _, ok := zeroPtr.(ColumnConfigurer); ok {
-		m.columnsGetter = true
 	}
 
 	idField, hasIDName := t.FieldByName("ID")
@@ -102,13 +108,23 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 			m.updatedAtCol = f.Column
 			m.hasUpdatedAt = true
 		}
-		if f.Column == m.deletedAtCol && sf.Type == timePtrType {
+		if m.softDeleteErr == nil && f.Column == m.deletedAtCol && sf.Type == timePtrType {
 			m.hasDeletedAt = true
 		}
 	}
 
 	if sd, ok := zeroPtr.(SoftDeleter); ok {
 		m.softDeletes = sd.UsingSoftDeletes()
+		if m.softDeletes && m.softDeleteErr == nil && !m.hasDeletedAt {
+			m.softDeleteErr = fmt.Errorf("%w: model %s enables soft deletes but has no *time.Time column %q", userstamps.ErrMissingColumn, t.Name(), m.deletedAtCol)
+		}
+	} else if m.explicitDelAtCol {
+		// Explicit DeletedAtColumnConfigurer must name a *time.Time column;
+		// fail closed rather than silently treating a typo as hard-deleting.
+		m.softDeletes = true
+		if m.softDeleteErr == nil && !m.hasDeletedAt {
+			m.softDeleteErr = fmt.Errorf("%w: model %s declares DeletedAtColumn %q without a matching *time.Time field", userstamps.ErrMissingColumn, t.Name(), m.deletedAtCol)
+		}
 	} else {
 		m.softDeletes = m.hasDeletedAt
 	}
@@ -125,7 +141,7 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 //
 // PHP equivalent: getCreatedByColumn(), getUpdatedByColumn(), getDeletedByColumn().
 func ColumnsOf(ctx context.Context, m any) (userstamps.ColumnConfig, error) {
-	if m == nil {
+	if isNilPointer(m) {
 		return userstamps.ColumnConfig{}, userstamps.ErrNilModel
 	}
 	var cfg userstamps.ColumnConfig
@@ -151,11 +167,11 @@ func columnsForType[T any](ctx context.Context) (userstamps.ColumnConfig, error)
 //
 // Models implementing [SoftDeleter] return their explicit setting; otherwise
 // UsingSoftDeletes returns true when m declares a nullable *time.Time
-// deleted_at field.
+// deleted_at field or implements [DeletedAtColumnConfigurer].
 //
 // PHP equivalent: Mattiverse\Userstamps\Traits\Userstamps::usingSoftDeletes().
 func UsingSoftDeletes(m any) bool {
-	if m == nil {
+	if isNilPointer(m) {
 		return false
 	}
 	if sd, ok := m.(SoftDeleter); ok {
@@ -187,13 +203,15 @@ func (m *modelMeta) keyValue(elem reflect.Value) (any, error) {
 	if !m.hasKey {
 		return nil, fmt.Errorf("%w: model %s has no ID field", userstamps.ErrMissingPrimaryKey, m.typ.Name())
 	}
-	kv := m.keyField.Value(elem)
-	if kv.IsZero() {
+	kv, ok := peekFieldIndex(elem, m.keyField.Index)
+	if !ok || kv.IsZero() {
 		return nil, fmt.Errorf("%w: model %s has zero ID", userstamps.ErrMissingPrimaryKey, m.typ.Name())
 	}
 	return kv.Interface(), nil
 }
 
+// fieldOf returns the addressable reflect.Value for column, allocating nil
+// embedded struct pointers when writing.
 func (m *modelMeta) fieldOf(elem reflect.Value, column string) (reflect.Value, error) {
 	f, ok := m.byColumn[column]
 	if !ok {
@@ -202,7 +220,34 @@ func (m *modelMeta) fieldOf(elem reflect.Value, column string) (reflect.Value, e
 	return f.Value(elem), nil
 }
 
+// peekField reads column without allocating nil embedded struct pointers.
+// Returns (zero, false, nil) if an intermediate embedded struct pointer is nil.
+func (m *modelMeta) peekField(elem reflect.Value, column string) (reflect.Value, bool, error) {
+	f, ok := m.byColumn[column]
+	if !ok {
+		return reflect.Value{}, false, fmt.Errorf("%w: model %s has no column %q", userstamps.ErrMissingColumn, m.typ.Name(), column)
+	}
+	v, present := peekFieldIndex(elem, f.Index)
+	return v, present, nil
+}
+
+func peekFieldIndex(v reflect.Value, index []int) (reflect.Value, bool) {
+	for i, x := range index {
+		if i > 0 && v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return reflect.Value{}, false
+			}
+			v = v.Elem()
+		}
+		v = v.Field(x)
+	}
+	return v, true
+}
+
 func isStampUnset(fv reflect.Value) bool {
+	if !fv.IsValid() {
+		return true
+	}
 	if fv.Kind() == reflect.Pointer {
 		return fv.IsNil()
 	}
@@ -212,9 +257,10 @@ func isStampUnset(fv reflect.Value) bool {
 // convertUserID converts raw (returned by ResolveUserID) into a value matching
 // targetType (typically *int64, *int, *uint64, *string, or *uuid.UUID).
 //
-// Returns (zero, false, nil) when raw is nil or empty string (representing
-// SQL NULL / guest). Rejects unparseable or out-of-range values with
-// userstamps.ErrInvalidUserID so an invalid actor ID never silently stamps 0.
+// Returns (zero, false, nil) when raw is nil or an empty string (including
+// defined string types), representing SQL NULL / guest. Rejects unparseable or
+// out-of-range values with userstamps.ErrInvalidUserID so an invalid actor ID
+// never silently stamps 0.
 func convertUserID(raw any, targetType reflect.Type) (reflect.Value, bool, error) {
 	if raw == nil {
 		return reflect.Zero(targetType), false, nil
@@ -225,9 +271,8 @@ func convertUserID(raw any, targetType reflect.Type) (reflect.Value, bool, error
 			return reflect.Zero(targetType), false, nil
 		}
 		rawVal = rawVal.Elem()
-		raw = rawVal.Interface()
 	}
-	if s, ok := raw.(string); ok && s == "" {
+	if rawVal.Kind() == reflect.String && rawVal.String() == "" {
 		return reflect.Zero(targetType), false, nil
 	}
 
@@ -255,7 +300,7 @@ func convertScalarUserID(rawVal reflect.Value, elemType reflect.Type) (reflect.V
 		return rawVal, nil
 	}
 
-	// Handle string input (including auth.ID(ctx) text identifiers).
+	// Handle string input (including auth.ID(ctx) text identifiers and defined string types).
 	if rawVal.Kind() == reflect.String {
 		s := rawVal.String()
 		switch elemType.Kind() {

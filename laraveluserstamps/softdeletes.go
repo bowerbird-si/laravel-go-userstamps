@@ -5,8 +5,6 @@ package laraveluserstamps
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"reflect"
 	"time"
 
@@ -15,7 +13,8 @@ import (
 	"github.com/bowerbird-si/laravel-go-userstamps"
 )
 
-// Trashed reports whether model m has a non-nil soft-delete timestamp.
+// Trashed reports whether model m has a non-nil soft-delete timestamp without
+// mutating or allocating embedded pointers on m.
 //
 // PHP equivalent: Illuminate\Database\Eloquent\SoftDeletes::trashed().
 func Trashed[T any](m *T) bool {
@@ -23,11 +22,11 @@ func Trashed[T any](m *T) bool {
 		return false
 	}
 	meta, elem, err := inspectModelPtr(m)
-	if err != nil || !meta.hasDeletedAt {
+	if err != nil || meta.softDeleteErr != nil || !meta.hasDeletedAt {
 		return false
 	}
-	fv, err := meta.fieldOf(elem, meta.deletedAtCol)
-	if err != nil {
+	fv, present, err := meta.peekField(elem, meta.deletedAtCol)
+	if err != nil || !present {
 		return false
 	}
 	return !fv.IsNil()
@@ -47,6 +46,9 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if meta.softDeleteErr != nil {
+		return false, meta.softDeleteErr
+	}
 	if !UsingSoftDeletes(m) {
 		return false, userstamps.ErrSoftDeletesNotEnabled
 	}
@@ -61,8 +63,7 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	deletedAtField, err := meta.fieldOf(elem, meta.deletedAtCol)
-	if err != nil {
+	if _, _, err := meta.peekField(elem, meta.deletedAtCol); err != nil {
 		return false, err
 	}
 
@@ -70,25 +71,20 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 	vals := db.Values{
 		meta.deletedAtCol: now,
 	}
-	var updatedAtField reflect.Value
 	if meta.hasUpdatedAt {
-		if uf, uErr := meta.fieldOf(elem, meta.updatedAtCol); uErr == nil {
-			updatedAtField = uf
-			vals[meta.updatedAtCol] = now
-		}
+		vals[meta.updatedAtCol] = now
 	}
 
 	var (
-		deletedByField reflect.Value
-		setDeletedBy   bool
-		deletedByVal   reflect.Value
+		setDeletedBy bool
+		deletedByVal reflect.Value
 	)
 	if IsUserstamping(ctx, m) && cfg.DeletedBy != "" {
-		df, err := meta.fieldOf(elem, cfg.DeletedBy)
+		df, _, err := meta.peekField(elem, cfg.DeletedBy)
 		if err != nil {
 			return false, err
 		}
-		deletedByField = df
+		delType := meta.fieldTypes[cfg.DeletedBy]
 		if !isStampUnset(df) {
 			vals[cfg.DeletedBy] = df.Interface()
 			deletedByVal = df
@@ -99,7 +95,7 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 				return false, err
 			}
 			if rawActor != nil {
-				dv, ok, err := convertUserID(rawActor, df.Type())
+				dv, ok, err := convertUserID(rawActor, delType)
 				if err != nil {
 					return false, err
 				}
@@ -110,7 +106,7 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 				}
 			} else {
 				vals[cfg.DeletedBy] = nil
-				deletedByVal = reflect.Zero(df.Type())
+				deletedByVal = reflect.Zero(delType)
 				setDeletedBy = true
 			}
 		}
@@ -127,12 +123,19 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 		return false, nil
 	}
 
-	setTimeField(deletedAtField, &now)
-	if updatedAtField.IsValid() {
-		setTimeField(updatedAtField, &now)
+	deletedAtField, err := meta.fieldOf(elem, meta.deletedAtCol)
+	if err == nil {
+		setTimeField(deletedAtField, &now)
+	}
+	if meta.hasUpdatedAt {
+		if uf, uErr := meta.fieldOf(elem, meta.updatedAtCol); uErr == nil {
+			setTimeField(uf, &now)
+		}
 	}
 	if setDeletedBy {
-		deletedByField.Set(deletedByVal)
+		if df, dErr := meta.fieldOf(elem, cfg.DeletedBy); dErr == nil {
+			df.Set(deletedByVal)
+		}
 	}
 	return true, nil
 }
@@ -143,14 +146,18 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 // enabled, and a user is authenticated).
 //
 // The UPDATE is guarded by WHERE <id> = ? AND <deleted_at> IS NOT NULL so
-// restoring an untrashed record is a no-op that preserves updated_by. In-memory
-// fields on m are updated only when a row was restored (returned bool true).
+// restoring an active (untrashed) record returns (false, nil) without mutating
+// updated_by or deleted_by. In-memory fields on m are updated only when a row
+// was restored (returned bool true).
 //
 // PHP equivalent: $model->restore() + Restoring::handle().
 func Restore[T any](ctx context.Context, m *T) (bool, error) {
 	meta, elem, err := inspectModelPtr(m)
 	if err != nil {
 		return false, err
+	}
+	if meta.softDeleteErr != nil {
+		return false, meta.softDeleteErr
 	}
 	if !UsingSoftDeletes(m) {
 		return false, userstamps.ErrSoftDeletesNotEnabled
@@ -166,39 +173,28 @@ func Restore[T any](ctx context.Context, m *T) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	deletedAtField, err := meta.fieldOf(elem, meta.deletedAtCol)
-	if err != nil {
+	if _, _, err := meta.peekField(elem, meta.deletedAtCol); err != nil {
 		return false, err
 	}
 
-	var (
-		deletedByField reflect.Value
-		hasDeletedBy   bool
-		updatedByField reflect.Value
-		hasUpdatedBy   bool
-		updatedAtField reflect.Value
-	)
 	stamping := IsUserstamping(ctx, m)
+	var (
+		hasDeletedBy bool
+		hasUpdatedBy bool
+		updatedType  reflect.Type
+	)
 	if stamping && cfg.DeletedBy != "" {
-		df, err := meta.fieldOf(elem, cfg.DeletedBy)
-		if err != nil {
+		if _, _, err := meta.peekField(elem, cfg.DeletedBy); err != nil {
 			return false, err
 		}
-		deletedByField = df
 		hasDeletedBy = true
 	}
 	if stamping && cfg.UpdatedBy != "" {
-		uf, err := meta.fieldOf(elem, cfg.UpdatedBy)
-		if err != nil {
+		if _, _, err := meta.peekField(elem, cfg.UpdatedBy); err != nil {
 			return false, err
 		}
-		updatedByField = uf
 		hasUpdatedBy = true
-	}
-	if meta.hasUpdatedAt {
-		if uaf, uErr := meta.fieldOf(elem, meta.updatedAtCol); uErr == nil {
-			updatedAtField = uaf
-		}
+		updatedType = meta.fieldTypes[cfg.UpdatedBy]
 	}
 
 	var (
@@ -224,7 +220,7 @@ func Restore[T any](ctx context.Context, m *T) (bool, error) {
 		vals := db.Values{
 			meta.deletedAtCol: nil,
 		}
-		if updatedAtField.IsValid() {
+		if meta.hasUpdatedAt {
 			vals[meta.updatedAtCol] = now
 		}
 		if hasDeletedBy {
@@ -236,7 +232,7 @@ func Restore[T any](ctx context.Context, m *T) (bool, error) {
 				return err
 			}
 			if rawActor != nil {
-				uv, ok, err := convertUserID(rawActor, updatedByField.Type())
+				uv, ok, err := convertUserID(rawActor, updatedType)
 				if err != nil {
 					return err
 				}
@@ -265,25 +261,36 @@ func Restore[T any](ctx context.Context, m *T) (bool, error) {
 		return false, nil
 	}
 
-	setTimeField(deletedAtField, nil)
-	if updatedAtField.IsValid() {
-		setTimeField(updatedAtField, &now)
+	if deletedAtField, err := meta.fieldOf(elem, meta.deletedAtCol); err == nil {
+		setTimeField(deletedAtField, nil)
+	}
+	if meta.hasUpdatedAt {
+		if uaf, uErr := meta.fieldOf(elem, meta.updatedAtCol); uErr == nil {
+			setTimeField(uaf, &now)
+		}
 	}
 	if hasDeletedBy {
-		deletedByField.Set(reflect.Zero(deletedByField.Type()))
+		if df, dErr := meta.fieldOf(elem, cfg.DeletedBy); dErr == nil {
+			df.Set(reflect.Zero(df.Type()))
+		}
 	}
 	if setUpdatedBy {
-		updatedByField.Set(updatedByValue)
+		if uf, uErr := meta.fieldOf(elem, cfg.UpdatedBy); uErr == nil {
+			uf.Set(updatedByValue)
+		}
 	}
 	return true, nil
 }
 
-// ForceDelete permanently deletes m inside a single transaction.
+// ForceDelete permanently deletes m (whether active or soft-deleted) inside a
+// single transaction.
 //
 // When [UsingSoftDeletes](m) is true, userstamping is active, and deleted_by is
-// enabled, ForceDelete stamps deleted_by in the database before issuing DELETE
-// (preserving any explicit in-memory deleted_by or existing database deleted_by
-// from a prior soft delete) so AFTER DELETE triggers observe OLD.deleted_by.
+// enabled, ForceDelete checks database truth first so an existing recorded
+// deleted_by is never overwritten by a stale copy or new actor. When the
+// database deleted_by is NULL, it writes an explicit in-memory DeletedBy if set
+// or resolves the current actor once before issuing DELETE so AFTER DELETE
+// triggers observe OLD.deleted_by.
 //
 // Returns [*db.NotFoundError] without mutating m if the row does not exist.
 //
@@ -292,6 +299,9 @@ func ForceDelete[T any](ctx context.Context, m *T) error {
 	meta, elem, err := inspectModelPtr(m)
 	if err != nil {
 		return err
+	}
+	if meta.softDeleteErr != nil {
+		return meta.softDeleteErr
 	}
 	cfg, err := ColumnsOf(ctx, m)
 	if err != nil {
@@ -303,64 +313,27 @@ func ForceDelete[T any](ctx context.Context, m *T) error {
 	}
 
 	var (
-		deletedByField reflect.Value
-		newDeletedBy   reflect.Value
-		setDeletedBy   bool
+		newDeletedBy reflect.Value
+		setDeletedBy bool
 	)
 
 	err = db.Transaction(ctx, func(txCtx context.Context) error {
 		if UsingSoftDeletes(m) && IsUserstamping(txCtx, m) && cfg.DeletedBy != "" {
-			df, err := meta.fieldOf(elem, cfg.DeletedBy)
+			dfPeek, _, err := meta.peekField(elem, cfg.DeletedBy)
 			if err != nil {
 				return err
 			}
-			deletedByField = df
-
-			if !isStampUnset(df) {
-				if _, err := db.Table(meta.table).
-					Where(meta.keyField.Column, "=", keyVal).
-					Update(txCtx, db.Values{cfg.DeletedBy: df.Interface()}); err != nil {
-					return err
-				}
-			} else {
-				var existing any
-				err := db.Table(meta.table).
-					Select(cfg.DeletedBy).
-					Where(meta.keyField.Column, "=", keyVal).
-					FirstInto(txCtx, &existing)
-				if errors.Is(err, sql.ErrNoRows) {
-					return &db.NotFoundError{Table: meta.table}
-				}
-				if err != nil {
-					return err
-				}
-				if existing != nil {
-					if dv, ok, convErr := convertUserID(existing, df.Type()); convErr == nil && ok {
-						newDeletedBy = dv
-						setDeletedBy = true
-					}
-				} else {
-					rawActor, err := ResolveUserID(txCtx)
-					if err != nil {
-						return err
-					}
-					if rawActor != nil {
-						dv, ok, err := convertUserID(rawActor, df.Type())
-						if err != nil {
-							return err
-						}
-						if ok {
-							if _, err := db.Table(meta.table).
-								Where(meta.keyField.Column, "=", keyVal).
-								WhereNull(cfg.DeletedBy).
-								Update(txCtx, db.Values{cfg.DeletedBy: dv.Interface()}); err != nil {
-								return err
-							}
-							newDeletedBy = dv
-							setDeletedBy = true
-						}
-					}
-				}
+			delType := meta.fieldTypes[cfg.DeletedBy]
+			persisted, hasPersisted, found, err := stampPreDeleteInTx(txCtx, meta, cfg.DeletedBy, keyVal, dfPeek, delType)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return &db.NotFoundError{Table: meta.table}
+			}
+			if hasPersisted {
+				newDeletedBy = persisted
+				setDeletedBy = true
 			}
 		}
 
@@ -380,7 +353,9 @@ func ForceDelete[T any](ctx context.Context, m *T) error {
 	}
 
 	if setDeletedBy {
-		deletedByField.Set(newDeletedBy)
+		if df, dErr := meta.fieldOf(elem, cfg.DeletedBy); dErr == nil {
+			df.Set(newDeletedBy)
+		}
 	}
 	return nil
 }

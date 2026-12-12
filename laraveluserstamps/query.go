@@ -4,8 +4,10 @@ package laraveluserstamps
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -13,10 +15,30 @@ import (
 	"github.com/bowerbird-si/laravel-go-userstamps"
 )
 
-// Query returns a [model.Builder] for T that automatically excludes soft-deleted
-// rows (WHERE deleted_at IS NULL) when T uses soft deletes. For standard models
+const bulkKeyChunkSize = 500
+
+// Query returns a [model.Builder] for T that excludes soft-deleted rows
+// (WHERE deleted_at IS NULL) when T uses soft deletes. For standard models
 // without soft deletes, Query is equivalent to [model.Query].
+//
+// When adding OrWhere clauses to Query[T]() or [WithoutTrashed], wrap the
+// disjunction inside WhereGroup so the deleted_at IS NULL predicate applies to
+// every branch:
+//
+//	laraveluserstamps.Query[Post]().WhereGroup(func(q *model.Builder[Post]) *model.Builder[Post] {
+//		return q.Where("status", "=", "draft").OrWhere("status", "=", "review")
+//	})
+//
+// Query panics if T declares invalid soft-delete metadata (such as a
+// [DeletedAtColumnConfigurer] naming a non-existent or invalid column).
 func Query[T any]() *model.Builder[T] {
+	meta, err := metaFor(reflect.TypeFor[T]())
+	if err != nil {
+		panic(err.Error())
+	}
+	if meta.softDeleteErr != nil {
+		panic("laraveluserstamps: " + meta.softDeleteErr.Error())
+	}
 	b := model.Query[T]()
 	var zero T
 	if UsingSoftDeletes(&zero) {
@@ -29,10 +51,19 @@ func Query[T any]() *model.Builder[T] {
 //
 // PHP equivalent: Model::withTrashed().
 func WithTrashed[T any]() *model.Builder[T] {
+	meta, err := metaFor(reflect.TypeFor[T]())
+	if err != nil {
+		panic(err.Error())
+	}
+	if meta.softDeleteErr != nil {
+		panic("laraveluserstamps: " + meta.softDeleteErr.Error())
+	}
 	return model.Query[T]()
 }
 
 // WithoutTrashed constrains b to non-deleted rows (WHERE deleted_at IS NULL).
+// Wrap subsequent OrWhere conditions in WhereGroup so the live-row constraint
+// applies to every branch.
 //
 // PHP equivalent: Illuminate\Database\Eloquent\SoftDeletes default scope.
 func WithoutTrashed[T any](b *model.Builder[T]) *model.Builder[T] {
@@ -40,13 +71,21 @@ func WithoutTrashed[T any](b *model.Builder[T]) *model.Builder[T] {
 		return nil
 	}
 	meta, err := metaFor(reflect.TypeFor[T]())
-	if err != nil || !meta.hasDeletedAt {
+	if err != nil {
+		panic(err.Error())
+	}
+	if meta.softDeleteErr != nil {
+		panic("laraveluserstamps: " + meta.softDeleteErr.Error())
+	}
+	if !meta.hasDeletedAt {
 		return b
 	}
 	return b.WhereNull(meta.deletedAtCol)
 }
 
 // OnlyTrashed constrains b to soft-deleted rows (WHERE deleted_at IS NOT NULL).
+// Wrap subsequent OrWhere conditions in WhereGroup so the trashed constraint
+// applies to every branch.
 //
 // PHP equivalent: Model::onlyTrashed().
 func OnlyTrashed[T any](b *model.Builder[T]) *model.Builder[T] {
@@ -54,15 +93,26 @@ func OnlyTrashed[T any](b *model.Builder[T]) *model.Builder[T] {
 		return nil
 	}
 	meta, err := metaFor(reflect.TypeFor[T]())
-	if err != nil || !meta.hasDeletedAt {
+	if err != nil {
+		panic(err.Error())
+	}
+	if meta.softDeleteErr != nil {
+		panic("laraveluserstamps: " + meta.softDeleteErr.Error())
+	}
+	if !meta.hasDeletedAt {
 		return b
 	}
 	return b.WhereNotNull(meta.deletedAtCol)
 }
 
 // UpdateWithUserstamps updates every row matched by b with values, adding the
-// configured updated_by column when userstamping is active and an actor is
-// resolved. The caller's values map is never mutated.
+// configured updated_by column when userstamping is active, UpdatedBy is
+// enabled (non-empty), and an actor is resolved. The caller's values map is
+// never mutated.
+//
+// Returns [userstamps.ErrMissingColumn] if UpdatedBy is enabled in the model's
+// ColumnConfig but T has no matching struct field. When UpdatedBy is explicitly
+// disabled (""), UpdateWithUserstamps runs b.Update without stamping.
 //
 // PHP equivalent: Builder::updateWithUserstamps($values).
 func UpdateWithUserstamps[T any](ctx context.Context, b *model.Builder[T], values db.Values) (int64, error) {
@@ -72,6 +122,9 @@ func UpdateWithUserstamps[T any](ctx context.Context, b *model.Builder[T], value
 	meta, err := metaFor(reflect.TypeFor[T]())
 	if err != nil {
 		return 0, err
+	}
+	if meta.softDeleteErr != nil {
+		return 0, meta.softDeleteErr
 	}
 	cfg, err := columnsForType[T](ctx)
 	if err != nil {
@@ -84,19 +137,21 @@ func UpdateWithUserstamps[T any](ctx context.Context, b *model.Builder[T], value
 	}
 
 	if isStampingType[T](ctx) && cfg.UpdatedBy != "" {
-		if fieldType, ok := meta.fieldTypes[cfg.UpdatedBy]; ok {
-			rawActor, err := ResolveUserID(ctx)
+		fieldType, ok := meta.fieldTypes[cfg.UpdatedBy]
+		if !ok {
+			return 0, fmt.Errorf("%w: model %s has no column %q", userstamps.ErrMissingColumn, meta.typ.Name(), cfg.UpdatedBy)
+		}
+		rawActor, err := ResolveUserID(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if rawActor != nil {
+			uv, ok, err := convertUserID(rawActor, fieldType)
 			if err != nil {
 				return 0, err
 			}
-			if rawActor != nil {
-				uv, ok, err := convertUserID(rawActor, fieldType)
-				if err != nil {
-					return 0, err
-				}
-				if ok {
-					cloned[cfg.UpdatedBy] = uv.Interface()
-				}
+			if ok {
+				cloned[cfg.UpdatedBy] = uv.Interface()
 			}
 		}
 	}
@@ -105,16 +160,24 @@ func UpdateWithUserstamps[T any](ctx context.Context, b *model.Builder[T], value
 }
 
 // DeleteWithUserstamps deletes every row matched by b while stamping deleted_by
-// when userstamping is active and an actor is resolved.
+// when userstamping is active, DeletedBy is enabled (non-empty), and an actor
+// is resolved.
 //
 //   - For soft-deleting models, DeleteWithUserstamps executes a single UPDATE
 //     setting deleted_at (and deleted_by when authenticated) without running
 //     UpdatingHook, so updated_by is preserved.
-//   - For hard-deleting models that declare the deleted_by column on T,
-//     DeleteWithUserstamps stamps deleted_by before issuing DELETE inside a
-//     single transaction so AFTER DELETE triggers observe OLD.deleted_by.
-//     To target a non-default connection, bind it to ctx via db.Connection or
-//     conn.Context before calling DeleteWithUserstamps.
+//   - For hard-deleting models, DeleteWithUserstamps snapshots the matching
+//     primary keys once inside a single transaction, stamps deleted_by on those
+//     exact keys, and deletes those exact keys so filters on deleted_by or
+//     updated_at can never stamp a surviving row and AFTER DELETE triggers
+//     observe OLD.deleted_by.
+//   - If b overrides its connection via Builder.On(conn) to a different
+//     connection than ctx during a stamped hard delete, DeleteWithUserstamps
+//     fails closed with [userstamps.ErrBuilderConnectionOverride]; bind the
+//     target connection to ctx via conn.Context(ctx) or db.Connection(ctx, name).
+//   - Returns [userstamps.ErrMissingColumn] if DeletedBy is enabled in
+//     ColumnConfig but T has no matching struct field. Explicitly disable
+//     DeletedBy ("") to run bulk deletes without stamping.
 //
 // PHP equivalent: Builder::deleteWithUserstamps().
 func DeleteWithUserstamps[T any](ctx context.Context, b *model.Builder[T]) (int64, error) {
@@ -124,6 +187,9 @@ func DeleteWithUserstamps[T any](ctx context.Context, b *model.Builder[T]) (int6
 	meta, err := metaFor(reflect.TypeFor[T]())
 	if err != nil {
 		return 0, err
+	}
+	if meta.softDeleteErr != nil {
+		return 0, meta.softDeleteErr
 	}
 	cfg, err := columnsForType[T](ctx)
 	if err != nil {
@@ -138,27 +204,29 @@ func DeleteWithUserstamps[T any](ctx context.Context, b *model.Builder[T]) (int6
 		actorVal    any
 	)
 	if isStampingType[T](ctx) && cfg.DeletedBy != "" {
-		if fieldType, ok := meta.fieldTypes[cfg.DeletedBy]; ok {
-			rawActor, err := ResolveUserID(ctx)
+		fieldType, ok := meta.fieldTypes[cfg.DeletedBy]
+		if !ok {
+			return 0, fmt.Errorf("%w: model %s has no column %q", userstamps.ErrMissingColumn, meta.typ.Name(), cfg.DeletedBy)
+		}
+		rawActor, err := ResolveUserID(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if rawActor != nil {
+			dv, ok, err := convertUserID(rawActor, fieldType)
 			if err != nil {
 				return 0, err
 			}
-			if rawActor != nil {
-				dv, ok, err := convertUserID(rawActor, fieldType)
-				if err != nil {
-					return 0, err
-				}
-				if ok {
-					actorVal = dv.Interface()
-					hasActorVal = true
-				}
+			if ok {
+				actorVal = dv.Interface()
+				hasActorVal = true
 			}
 		}
 	}
 
 	if softDeletes {
 		if !meta.hasDeletedAt {
-			return 0, userstamps.ErrMissingColumn
+			return 0, fmt.Errorf("%w: model %s has no column %q", userstamps.ErrMissingColumn, meta.typ.Name(), meta.deletedAtCol)
 		}
 		vals := db.Values{
 			meta.deletedAtCol: stampTimestamp(ctx),
@@ -173,14 +241,49 @@ func DeleteWithUserstamps[T any](ctx context.Context, b *model.Builder[T]) (int6
 		return b.Delete(ctx)
 	}
 
+	if !meta.hasKey {
+		return 0, fmt.Errorf("%w: model %s has no ID field", userstamps.ErrMissingPrimaryKey, meta.typ.Name())
+	}
+
+	// Reject builders carrying .On(otherConn) before writing so stamped UPDATE
+	// and DELETE cannot silently split across connections outside txCtx.
+	if builderHasConnectionOverride(b) {
+		return 0, userstamps.ErrBuilderConnectionOverride
+	}
+
 	var affected int64
 	err = db.Transaction(ctx, func(txCtx context.Context) error {
-		if _, err := b.Update(txCtx, db.Values{cfg.DeletedBy: actorVal}); err != nil {
+		keys, err := b.Pluck[any](txCtx, meta.keyField.Column)
+		if err != nil {
 			return err
 		}
-		var delErr error
-		affected, delErr = b.Delete(txCtx)
-		return delErr
+		if len(keys) == 0 {
+			return nil
+		}
+		for chunk := range slices.Chunk(keys, bulkKeyChunkSize) {
+			if _, err := db.Table(meta.table).
+				WhereIn(meta.keyField.Column, chunk).
+				Update(txCtx, db.Values{cfg.DeletedBy: actorVal}); err != nil {
+				return err
+			}
+			n, err := db.Table(meta.table).
+				WhereIn(meta.keyField.Column, chunk).
+				Delete(txCtx)
+			if err != nil {
+				return err
+			}
+			affected += n
+		}
+		return nil
 	})
 	return affected, err
+}
+
+func builderHasConnectionOverride[T any](b *model.Builder[T]) bool {
+	if b == nil {
+		return false
+	}
+	rv := reflect.ValueOf(b).Elem()
+	connField := rv.FieldByName("conn")
+	return connField.IsValid() && !connField.IsNil()
 }

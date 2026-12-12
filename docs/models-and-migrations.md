@@ -46,7 +46,7 @@ Pre-populated non-nil `CreatedBy` or `UpdatedBy` values on create, and pre-popul
 - `laraveluserstamps.Restore(ctx, &m)` runs inside a transaction guarded by `WHERE id = ? AND deleted_at IS NOT NULL`. When userstamping is active, it clears `deleted_by` (even as a guest) and updates `updated_by` (when authenticated). Restoring an untrashed record returns `(false, nil)` and preserves `updated_by`.
 - `laraveluserstamps.ForceDelete(ctx, &m)` runs inside a single transaction: on soft-deleting models with active userstamping, it persists `deleted_by` before `DELETE` (preserving an explicit or already-recorded database `deleted_by`) so `AFTER DELETE` triggers observe `OLD.deleted_by`. Missing rows return `*db.NotFoundError` without mutating `m`.
 - `laraveluserstamps.Trashed(&m)` reports whether `m`'s `deleted_at` field is non-nil.
-- `laraveluserstamps.Query[T]()` excludes soft-deleted rows (`WHERE deleted_at IS NULL`) automatically; use `laraveluserstamps.WithTrashed[T]()` or `laraveluserstamps.OnlyTrashed(...)` to include or isolate trashed rows.
+- `laraveluserstamps.Query[T]()` excludes soft-deleted rows (`WHERE deleted_at IS NULL`) automatically; wrap `OrWhere` conditions inside `WhereGroup(...)` so the live-row constraint applies to every branch. Use `laraveluserstamps.WithTrashed[T]()` or `laraveluserstamps.OnlyTrashed(...)` to include or isolate trashed rows.
 
 ## Relationships
 
@@ -84,6 +84,6 @@ All eight `wildside/userstamps` Blueprint helpers are available in `laravelusers
 | `UserstampsUUID(table)` | `$table->userstampsUuid()` | Nullable `ForeignUUID`: `created_by`, `updated_by` |
 | `UserstampsUUIDSoftDeletes(table)` | `$table->userstampsUuidSoftDeletes()` | Nullable `ForeignUUID`: `deleted_by` |
 | `DropUserstampsUUID(table)` | `$table->dropUserstampsUuid()` | Drops `created_by`, `updated_by` |
-| `DropUserstampsUUIDSoftDeletes(table)` | `$table->dropUserstampSoftDeletes()` (UUID) | Drops `deleted_by` |
+| `DropUserstampsUUIDSoftDeletes(table)` | `$table->dropUserstampsUuidSoftDeletes()` | Drops `deleted_by` |
 
 Each `*With` helper validates every column name in `cfg` before mutating the Blueprint and returns `userstamps.ErrNilBlueprint`, `userstamps.ErrInvalidColumnName`, or `userstamps.ErrDuplicateColumnName` on invalid input.

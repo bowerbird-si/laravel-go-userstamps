@@ -47,4 +47,10 @@ var (
 	// ErrInvalidMigrationOp reports that a MigrationOp has an invalid operation
 	// kind, column kind, or column name.
 	ErrInvalidMigrationOp = errors.New("userstamps: invalid migration operation")
+
+	// ErrBuilderConnectionOverride reports that DeleteWithUserstamps received a
+	// model.Builder with .On(conn) targeting a different connection than ctx,
+	// which would bypass the hard-delete transaction. Bind the connection to ctx
+	// via conn.Context(ctx) or db.Connection(ctx, name) instead.
+	ErrBuilderConnectionOverride = errors.New("userstamps: query builder overrides connection outside transaction context")
 )

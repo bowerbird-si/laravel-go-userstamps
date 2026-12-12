@@ -8,7 +8,7 @@ text = "Populates `created_by` and `updated_by` on create, updates `updated_by` 
 
 [[feature]]
 title = "Soft deletes and trigger-safe force delete"
-text = "`SoftDelete`, `Restore`, and `ForceDelete` guard writes with `deleted_at` checks and wrap pre-delete stamping in a transaction so `AFTER DELETE` triggers observe `OLD.deleted_by`."
+text = "`SoftDelete` and `Restore` guard writes with `deleted_at` checks, while `ForceDelete` deletes active or trashed rows with transactional pre-delete stamping for `AFTER DELETE` triggers."
 
 [[feature]]
 title = "Custom, disabled, and UUID columns"

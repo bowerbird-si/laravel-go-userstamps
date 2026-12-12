@@ -87,6 +87,12 @@ Four abilities in [`parity.toml`](../parity.toml) are deliberately marked `diver
 3. **Statically typed user model (`relations.user_class`):** PHP resolves the user model class dynamically from `config('auth.providers.users.model')`. Go relationships are statically typed on your user model struct (`*User` on `model:"belongs_to,foreign_key=..."` or generic `Creator[User](ctx, &post)`).
 4. **No implicit `creator_id` fallback when a stamp column is disabled (`relations.null_column_fallback`):** When `CREATED_BY = null` in PHP, `$model->creator()` falls back to Eloquent's inferred `creator_id` foreign key. In Go, disabling a column (`CreatedBy: ""`) causes `Creator[User](ctx, &post)` to return `(nil, nil)`.
 
+### Additional edge-case notes
+
+- **Explicit hooks and migration helpers (`lifecycle.boot_and_register_listeners`):** PHP automatically boots listeners and registers the `UserstampsScope` global scope via a trait. In Go, models explicitly delegate `Creating`, `Updating`, and `Deleting` to `laraveluserstamps` and migrations call `laraveluserstamps.Userstamps(table)` explicitly.
+- **Restoring an already-active row with an existing `deleted_by`:** PHP's `Restoring::handle` clears `deleted_by` even when `deleted_at` is already `null`, triggering a save that also stamps `updated_by`. Go's `Restore` guards with `WHERE id = ? AND deleted_at IS NOT NULL` and returns `(false, nil)` without modifying active rows.
+- **Bulk helpers when a stamp column is disabled:** PHP's `updateWithUserstamps` / `deleteWithUserstamps` assign into `$values[null]` when authenticated with a `null` column constant, causing a database error. In Go, explicitly disabling a column (`UpdatedBy: ""` or `DeletedBy: ""`) safely runs the bulk update or delete without stamping (while an enabled column missing from the model struct fails closed with `userstamps.ErrMissingColumn`).
+
 ## Migration traps
 
 - **Do not tag stamp columns `db:",default"`:** `go.laravel.com/model.Create` omits zero fields tagged `db:",default"`, which would allow a SQL column default to populate `created_by` on guest inserts instead of writing explicit `NULL`.

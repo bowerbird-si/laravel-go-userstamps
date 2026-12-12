@@ -130,6 +130,7 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 - **Single resolver evaluation per write (`resolver.evaluation_count`):** PHP evaluates `Userstamps::getUserId()` once per unfilled column in `Creating` and twice in `Updating` (guard and assignment). Go evaluates the resolver at most once per write operation (and zero times on create when all enabled creation stamps are already set), avoiding redundant lookups and inconsistent mid-operation results.
 - **Statically typed user model (`relations.user_class`):** PHP resolves the user model dynamically from `config('auth.providers.users.model')` in `Userstamps::getUserClass()`. In Laravel for Go, relationships are statically typed on the user model struct (`*User` with `model:"belongs_to,foreign_key=..."` or generic `Creator[User]`).
 - **No implicit `creator_id` fallback when a column is disabled (`relations.null_column_fallback`):** When `CREATED_BY = null` in PHP, `$model->creator()` falls back to Eloquent's inferred `creator_id` foreign key. In Go, disabling a stamp column (`CreatedBy: ""`) causes `Creator`, `Editor`, and `Destroyer` to return `(nil, nil)`.
+- **Additional Go safeguards vs PHP:** Go models wire `Creating`, `Updating`, and `Deleting` hooks explicitly (rather than PHP trait auto-booting); `Restore` guards writes with `deleted_at IS NOT NULL` so restoring an already-active row with a non-null `deleted_by` returns `(false, nil)` instead of mutating it; and bulk helpers (`UpdateWithUserstamps`, `DeleteWithUserstamps`) safely skip stamping when a column is explicitly disabled (`""`) rather than erroring on a `null` column key (while failing closed with `ErrMissingColumn` if an enabled column is missing from the struct).
 
 ## Installation and configuration
 
@@ -151,7 +152,7 @@ See the [guide](docs/index.md) for custom columns, UUIDs, resolvers, context sup
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-24 tests · 60 PHP fixtures · 1 fuzz target (counted by `kit readme`)
+34 tests · 60 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

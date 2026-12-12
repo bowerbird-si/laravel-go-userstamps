@@ -49,7 +49,7 @@ Use context helpers when you want lexical suppression across multiple writes or 
 - `WithUserstamping(ctx)` re-enables global stamping inside a nested context (per-instance `StopUserstamping` still applies).
 - `WithoutUserstampingFor[Post](ctx)` and `WithUserstampingFor[Post](ctx)` pause or resume stamping for a single model type.
 
-Because suppression lives strictly in `context.Context`, it never leaks to sibling goroutines, parallel test applications, or dispatched background jobs.
+Because suppression and context resolver overrides are bound to the active Laravel execution unit (via `laravel.Once`), they never leak to sibling goroutines, synchronous `queue.DispatchSync` jobs, background workers, or parallel test applications. Use `CleanContext(ctx)` to clear overrides explicitly within the same unit.
 
 ## Bulk query helpers
 
@@ -65,11 +65,11 @@ updated, err := laraveluserstamps.UpdateWithUserstamps(
 
 // Bulk delete:
 // - Soft-deleting models: single UPDATE setting deleted_at + deleted_by (preserves updated_by).
-// - Hard-deleting models with a deleted_by field: transactional UPDATE deleted_by then DELETE.
+// - Hard-deleting models: snapshots matching keys once in a transaction, stamps deleted_by, and deletes those exact keys.
 deleted, err := laraveluserstamps.DeleteWithUserstamps(
 	ctx,
 	laraveluserstamps.Query[Post]().Where("status", "=", "archived"),
 )
 ```
 
-For bulk hard deletes targeting a non-default database connection, bind the connection to `ctx` with `db.Connection(ctx, "name")` or `conn.Context(ctx)` before calling `DeleteWithUserstamps` so the transaction runs on that connection.
+For bulk hard deletes targeting a non-default database connection, bind the connection to `ctx` with `db.Connection(ctx, "name")` or `conn.Context(ctx)` before calling `DeleteWithUserstamps` (passing a builder with `.On(conn)` fails closed with `userstamps.ErrBuilderConnectionOverride`).

@@ -142,6 +142,7 @@ core = true
 tests = [
   "conformance_test.go::TestLifecycleFixturesMatchPHP",
   "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "laraveluserstamps/hardening_test.go::TestRestoreActiveRowWithExistingDeletedByIsNoOp",
   "testdata/conformance/lifecycle.json#lifecycle:restore-same-user",
   "testdata/conformance/lifecycle.json#lifecycle:restore-different-user",
   "testdata/conformance/lifecycle.json#lifecycle:restore-guest",
@@ -165,11 +166,12 @@ tests = [
 
 [[ability]]
 id = "lifecycle.boot_and_register_listeners"
-upstream = "Userstamps::bootUserstamps() and Userstamps::registerListeners()"
+upstream = "Userstamps::bootUserstamps() and Userstamps::registerListeners() (explicit Go model hooks and Blueprint helpers)"
 status = "covered"
 core = true
 tests = [
   "laraveluserstamps/conformance_db_test.go::TestDBLifecycleFixturesMatchPHP",
+  "laraveluserstamps/adapter_test.go::TestModelDeleteHookStampsBeforeDelete",
   "testdata/conformance/lifecycle.json#lifecycle:create-authenticated",
 ]
 

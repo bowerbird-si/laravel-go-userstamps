@@ -53,6 +53,9 @@ func loadStampUser[U any, T any](ctx context.Context, m *T, pick func(userstamps
 	if err != nil {
 		return nil, err
 	}
+	if meta.softDeleteErr != nil {
+		return nil, meta.softDeleteErr
+	}
 	cfg, err := ColumnsOf(ctx, m)
 	if err != nil {
 		return nil, err
@@ -65,11 +68,11 @@ func loadStampUser[U any, T any](ctx context.Context, m *T, pick func(userstamps
 	if col == "" {
 		return nil, nil
 	}
-	fv, err := meta.fieldOf(elem, col)
+	fv, present, err := meta.peekField(elem, col)
 	if err != nil {
 		return nil, err
 	}
-	if isStampUnset(fv) {
+	if !present || isStampUnset(fv) {
 		return nil, nil
 	}
 	fkVal := fv.Interface()
