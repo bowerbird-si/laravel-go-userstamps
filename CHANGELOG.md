@@ -10,8 +10,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
-- Roll back stamped bulk hard deletes and return zero if either the pre-delete update or the delete affects a different number of rows than expected.
-- Defer model field updates from `SoftDelete` and `ForceDelete` until the outermost transaction commits.
+- Roll back stamped bulk hard deletes and return zero if either the pre-delete update (after confirming stored `deleted_by` values for configurations such as MySQL `clientFoundRows=false`) or the delete fails to cover every row in the chunk.
+- Defer model field updates from `SoftDelete`, `Restore`, and `ForceDelete` until the outermost transaction commits, and ignore stale pre-restore in-memory `deleted_by` values after an in-transaction `Restore`.
 - Lock rows during the pre-delete stamp lookup on PostgreSQL and MySQL so the persisted deleter cannot change between the read and delete. SQLite continues to serialize writers.
 - Validate a model's explicit `DeletedAtColumn()` against a matching `*time.Time` field even when the model disables soft deletes.
 

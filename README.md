@@ -152,7 +152,7 @@ See the [guide](docs/index.md) for custom columns, UUIDs, resolvers, context sup
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-38 tests · 60 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+40 tests · 60 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

@@ -717,3 +717,146 @@ func TestTypedNilAndDefinedEmptyStringAndMixedSessionViaGuards(t *testing.T) {
 		t.Fatalf("mixed-guard API route stamped %v, want 2 (not ambient session user 1)", apiOut.CreatedBy)
 	}
 }
+
+func TestSameStructLifecycleSequencesInOuterTransaction(t *testing.T) {
+	conn, ctx := openTestSQLite(t)
+
+	// 1. SoftDelete -> Restore inside one outer transaction:
+	//    - On commit, Restore runs after SoftDelete in FIFO order so Trashed(&m) is false and DeletedBy is nil.
+	m1 := softDeletesFoo{Bar: "sd-restore-commit"}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &m1); err != nil {
+		t.Fatalf("create m1: %v", err)
+	}
+	if err := db.Transaction(ctx, func(txCtx context.Context) error {
+		ok, err := laraveluserstamps.SoftDelete(laraveluserstamps.ActingAs(txCtx, int64(2)), &m1)
+		if err != nil || !ok {
+			t.Fatalf("SoftDelete m1 = (%v, %v)", ok, err)
+		}
+		ok, err = laraveluserstamps.Restore(laraveluserstamps.ActingAs(txCtx, int64(3)), &m1)
+		if err != nil || !ok {
+			t.Fatalf("Restore m1 = (%v, %v)", ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("tx commit m1: %v", err)
+	}
+	if laraveluserstamps.Trashed(&m1) || m1.DeletedBy != nil {
+		t.Fatalf("after SoftDelete->Restore commit, want untrashed & nil DeletedBy; got deleted_at=%v deleted_by=%v", m1.DeletedAt, m1.DeletedBy)
+	}
+	if m1.UpdatedBy == nil || *m1.UpdatedBy != 3 {
+		t.Fatalf("after SoftDelete->Restore commit, want updated_by=3, got %v", m1.UpdatedBy)
+	}
+
+	// 2. Restore inside an outer transaction that rolls back must leave in-memory fields untouched.
+	m2 := softDeletesFoo{Bar: "restore-rollback"}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &m2); err != nil {
+		t.Fatalf("create m2: %v", err)
+	}
+	if ok, err := laraveluserstamps.SoftDelete(laraveluserstamps.ActingAs(ctx, int64(2)), &m2); err != nil || !ok {
+		t.Fatalf("SoftDelete m2 = (%v, %v)", ok, err)
+	}
+	origDeletedAt := *m2.DeletedAt
+	sentinel := errors.New("rollback restore")
+	err := db.Transaction(ctx, func(txCtx context.Context) error {
+		ok, err := laraveluserstamps.Restore(laraveluserstamps.ActingAs(txCtx, int64(3)), &m2)
+		if err != nil || !ok {
+			t.Fatalf("Restore m2 = (%v, %v)", ok, err)
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel rollback, got %v", err)
+	}
+	if !laraveluserstamps.Trashed(&m2) || !m2.DeletedAt.Equal(origDeletedAt) || m2.DeletedBy == nil || *m2.DeletedBy != 2 {
+		t.Fatalf("rolled-back Restore mutated m2: deleted_at=%v deleted_by=%v", m2.DeletedAt, m2.DeletedBy)
+	}
+
+	// 3. Outside SoftDelete (actor 2) -> inside outer tx Restore (actor 3) -> ForceDelete (actor 4):
+	//    ForceDelete must resolve current actor 4 rather than reusing m3's stale pre-restore DeletedBy=2.
+	if _, err := conn.Unprepared(ctx, `CREATE TABLE IF NOT EXISTS lifecycle_audit (row_id INTEGER, deleted_by INTEGER)`); err != nil {
+		t.Fatalf("create audit table: %v", err)
+	}
+	if _, err := conn.Unprepared(ctx, `CREATE TRIGGER IF NOT EXISTS trg_foos_after_del AFTER DELETE ON foos BEGIN INSERT INTO lifecycle_audit(row_id, deleted_by) VALUES (OLD.id, OLD.deleted_by); END`); err != nil {
+		t.Fatalf("create audit trigger: %v", err)
+	}
+
+	m3 := softDeletesFoo{Bar: "restore-forcedelete"}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &m3); err != nil {
+		t.Fatalf("create m3: %v", err)
+	}
+	if ok, err := laraveluserstamps.SoftDelete(laraveluserstamps.ActingAs(ctx, int64(2)), &m3); err != nil || !ok {
+		t.Fatalf("SoftDelete m3 = (%v, %v)", ok, err)
+	}
+	if err := db.Transaction(ctx, func(txCtx context.Context) error {
+		if ok, err := laraveluserstamps.Restore(laraveluserstamps.ActingAs(txCtx, int64(3)), &m3); err != nil || !ok {
+			t.Fatalf("Restore m3 = (%v, %v)", ok, err)
+		}
+		return laraveluserstamps.ForceDelete(laraveluserstamps.ActingAs(txCtx, int64(4)), &m3)
+	}); err != nil {
+		t.Fatalf("Restore->ForceDelete tx: %v", err)
+	}
+	if laraveluserstamps.Trashed(&m3) || m3.DeletedBy == nil || *m3.DeletedBy != 4 {
+		t.Fatalf("after Restore->ForceDelete commit, want untrashed & deleted_by=4; got deleted_at=%v deleted_by=%v", m3.DeletedAt, m3.DeletedBy)
+	}
+	var auditedDeletedBy int64
+	if err := db.Table("lifecycle_audit").Select("deleted_by").Where("row_id", "=", m3.ID).FirstInto(ctx, &auditedDeletedBy); err != nil {
+		t.Fatalf("query audit for m3: %v", err)
+	}
+	if auditedDeletedBy != 4 {
+		t.Fatalf("AFTER DELETE observed OLD.deleted_by=%d, want 4", auditedDeletedBy)
+	}
+
+	// 4. Outside SoftDelete (actor 2) -> inside outer tx Restore (actor 3) -> Deleting hook (actor 5):
+	//    Deleting must also resolve actor 5 instead of stale pre-restore DeletedBy=2.
+	m4 := softDeletesFoo{Bar: "restore-deleting"}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &m4); err != nil {
+		t.Fatalf("create m4: %v", err)
+	}
+	if ok, err := laraveluserstamps.SoftDelete(laraveluserstamps.ActingAs(ctx, int64(2)), &m4); err != nil || !ok {
+		t.Fatalf("SoftDelete m4 = (%v, %v)", ok, err)
+	}
+	if err := db.Transaction(ctx, func(txCtx context.Context) error {
+		if ok, err := laraveluserstamps.Restore(laraveluserstamps.ActingAs(txCtx, int64(3)), &m4); err != nil || !ok {
+			t.Fatalf("Restore m4 = (%v, %v)", ok, err)
+		}
+		return laraveluserstamps.Deleting(laraveluserstamps.ActingAs(txCtx, int64(5)), &m4)
+	}); err != nil {
+		t.Fatalf("Restore->Deleting tx: %v", err)
+	}
+	if laraveluserstamps.Trashed(&m4) || m4.DeletedBy == nil || *m4.DeletedBy != 5 {
+		t.Fatalf("after Restore->Deleting commit, want untrashed & deleted_by=5; got deleted_at=%v deleted_by=%v", m4.DeletedAt, m4.DeletedBy)
+	}
+	if snap := snapshotFooDB(t, ctx, m4.ID); snap["deleted_by"] != int64(5) {
+		t.Fatalf("DB deleted_by after Restore->Deleting = %v, want 5", snap["deleted_by"])
+	}
+}
+
+func TestBulkHardDeleteAllowsAlreadyStampedRowWhenUpdateReportsZeroChanges(t *testing.T) {
+	conn, ctx := openTestSQLite(t)
+
+	// Simulate MySQL clientFoundRows=false behavior on SQLite by using a BEFORE UPDATE
+	// trigger that ignores no-op updates where NEW.deleted_by == OLD.deleted_by, so
+	// SQLite's rows-affected count is 0 for an already-stamped row while deleted_by
+	// already equals the current actor.
+	if _, err := conn.Unprepared(ctx, `CREATE TRIGGER trg_ignore_noop_stamp BEFORE UPDATE OF deleted_by ON foos WHEN OLD.deleted_by IS NEW.deleted_by BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatalf("create noop trigger: %v", err)
+	}
+
+	a := standardFoo{Bar: "bulk-already-stamped"}
+	b := standardFoo{Bar: "bulk-needs-stamp"}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &a); err != nil {
+		t.Fatalf("create a: %v", err)
+	}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &b); err != nil {
+		t.Fatalf("create b: %v", err)
+	}
+	if _, err := db.Table("foos").Where("id", "=", a.ID).Update(ctx, db.Values{"deleted_by": int64(9)}); err != nil {
+		t.Fatalf("pre-stamp a: %v", err)
+	}
+
+	q := laraveluserstamps.Query[standardFoo]().WhereIn("id", []any{a.ID, b.ID})
+	deleted, err := laraveluserstamps.DeleteWithUserstamps(laraveluserstamps.ActingAs(ctx, int64(9)), q)
+	if err != nil || deleted != 2 {
+		t.Fatalf("DeleteWithUserstamps with already-stamped row = (%d, %v), want (2, nil)", deleted, err)
+	}
+}

@@ -224,7 +224,14 @@ func Deleting(ctx context.Context, m any) error {
 	}
 	deletedType := meta.fieldTypes[cfg.DeletedBy]
 
-	persistedVal, hasPersisted, found, err := stampPreDeleteInTx(ctx, meta, cfg.DeletedBy, keyVal, deletedPeek, deletedType)
+	inMemTrashed := false
+	if meta.hasDeletedAt {
+		if dat, present, datErr := meta.peekField(elem, meta.deletedAtCol); datErr == nil && present {
+			inMemTrashed = !dat.IsNil()
+		}
+	}
+
+	persistedVal, hasPersisted, found, err := stampPreDeleteInTx(ctx, meta, cfg.DeletedBy, keyVal, deletedPeek, deletedType, inMemTrashed)
 	if err != nil || !found || !hasPersisted {
 		return err
 	}
@@ -249,6 +256,7 @@ func stampPreDeleteInTx(
 	keyVal any,
 	inMemField reflect.Value,
 	fieldType reflect.Type,
+	inMemTrashed bool,
 ) (persisted reflect.Value, hasPersisted bool, found bool, err error) {
 	var existing any
 	err = db.Table(meta.table).
@@ -274,10 +282,25 @@ func stampPreDeleteInTx(
 	}
 
 	// DB deleted_by is currently NULL: prefer explicit in-memory DeletedBy if set,
-	// else resolve actor once.
+	// unless m still carries stale pre-restore delete fields (in-memory deleted_at
+	// non-nil while DB deleted_at is NULL, such as after Restore in the same tx).
+	staleFromRestore := false
+	if meta.hasDeletedAt && inMemTrashed {
+		var dbDeletedAt any
+		if datErr := db.Table(meta.table).
+			Select(meta.deletedAtCol).
+			Where(meta.keyField.Column, "=", keyVal).
+			FirstInto(ctx, &dbDeletedAt); datErr != nil {
+			if errors.Is(datErr, sql.ErrNoRows) {
+				return reflect.Value{}, false, false, nil
+			}
+			return reflect.Value{}, false, true, datErr
+		}
+		staleFromRestore = dbDeletedAt == nil
+	}
 	var candidate reflect.Value
 	var hasCandidate bool
-	if !isStampUnset(inMemField) {
+	if !staleFromRestore && !isStampUnset(inMemField) {
 		candidate = inMemField
 		hasCandidate = true
 	} else {

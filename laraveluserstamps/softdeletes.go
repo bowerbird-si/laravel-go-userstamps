@@ -86,7 +86,9 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 			return false, err
 		}
 		delType := meta.fieldTypes[cfg.DeletedBy]
-		if !isStampUnset(df) {
+		// Ignore stale DeletedBy when m still carries an in-memory deleted_at
+		// (for example after Restore deferred its struct clear in the same tx).
+		if !isStampUnset(df) && !Trashed(m) {
 			vals[cfg.DeletedBy] = df.Interface()
 			deletedByVal = reflect.ValueOf(vals[cfg.DeletedBy])
 			setDeletedBy = true
@@ -151,8 +153,8 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 //
 // The UPDATE is guarded by WHERE <id> = ? AND <deleted_at> IS NOT NULL so
 // restoring an active (untrashed) record returns (false, nil) without mutating
-// updated_by or deleted_by. In-memory fields on m are updated only when a row
-// was restored (returned bool true).
+// updated_by or deleted_by. In-memory fields on m are updated only after the
+// outermost transaction commits when a row was restored (returned bool true).
 //
 // PHP equivalent: $model->restore() + Restoring::handle().
 func Restore[T any](ctx context.Context, m *T) (bool, error) {
@@ -256,34 +258,35 @@ func Restore[T any](ctx context.Context, m *T) (bool, error) {
 			return err
 		}
 		restored = affected > 0
-		return nil
+		if !restored {
+			return nil
+		}
+		return db.AfterCommit(txCtx, func(context.Context) error {
+			if deletedAtField, err := meta.fieldOf(elem, meta.deletedAtCol); err == nil {
+				setTimeField(deletedAtField, nil)
+			}
+			if meta.hasUpdatedAt {
+				if uaf, uErr := meta.fieldOf(elem, meta.updatedAtCol); uErr == nil {
+					setTimeField(uaf, &now)
+				}
+			}
+			if hasDeletedBy {
+				if df, dErr := meta.fieldOf(elem, cfg.DeletedBy); dErr == nil {
+					df.Set(reflect.Zero(df.Type()))
+				}
+			}
+			if setUpdatedBy {
+				if uf, uErr := meta.fieldOf(elem, cfg.UpdatedBy); uErr == nil {
+					uf.Set(updatedByValue)
+				}
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return false, err
 	}
-	if !restored {
-		return false, nil
-	}
-
-	if deletedAtField, err := meta.fieldOf(elem, meta.deletedAtCol); err == nil {
-		setTimeField(deletedAtField, nil)
-	}
-	if meta.hasUpdatedAt {
-		if uaf, uErr := meta.fieldOf(elem, meta.updatedAtCol); uErr == nil {
-			setTimeField(uaf, &now)
-		}
-	}
-	if hasDeletedBy {
-		if df, dErr := meta.fieldOf(elem, cfg.DeletedBy); dErr == nil {
-			df.Set(reflect.Zero(df.Type()))
-		}
-	}
-	if setUpdatedBy {
-		if uf, uErr := meta.fieldOf(elem, cfg.UpdatedBy); uErr == nil {
-			uf.Set(updatedByValue)
-		}
-	}
-	return true, nil
+	return restored, nil
 }
 
 // ForceDelete permanently deletes m (whether active or soft-deleted) inside a
@@ -325,7 +328,7 @@ func ForceDelete[T any](ctx context.Context, m *T) error {
 				return err
 			}
 			delType := meta.fieldTypes[cfg.DeletedBy]
-			persisted, hasPersisted, found, err := stampPreDeleteInTx(txCtx, meta, cfg.DeletedBy, keyVal, dfPeek, delType)
+			persisted, hasPersisted, found, err := stampPreDeleteInTx(txCtx, meta, cfg.DeletedBy, keyVal, dfPeek, delType, Trashed(m))
 			if err != nil {
 				return err
 			}
