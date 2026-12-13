@@ -6,6 +6,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- Roll back stamped bulk hard deletes and return zero if either the pre-delete update or the delete affects a different number of rows than expected.
+- Defer model field updates from `SoftDelete` and `ForceDelete` until the outermost transaction commits.
+- Lock rows during the pre-delete stamp lookup on PostgreSQL and MySQL so the persisted deleter cannot change between the read and delete. SQLite continues to serialize writers.
+- Validate a model's explicit `DeletedAtColumn()` against a matching `*time.Time` field even when the model disables soft deletes.
+
 ## [0.1.0] - 2026-12-12
 
 Requires `go.laravel.com` v0.3.0 for the `laraveluserstamps` adapter; the root `userstamps` core has zero framework dependencies and builds on 32-bit `GOARCH=386`.

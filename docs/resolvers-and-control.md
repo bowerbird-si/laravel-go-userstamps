@@ -72,4 +72,6 @@ deleted, err := laraveluserstamps.DeleteWithUserstamps(
 )
 ```
 
+A stamped bulk hard delete rolls back and returns zero plus an error if the stamp update or delete affects a different number of rows than expected. This covers triggers that silently skip a row.
+
 For bulk hard deletes targeting a non-default database connection, bind the connection to `ctx` with `db.Connection(ctx, "name")` or `conn.Context(ctx)` before calling `DeleteWithUserstamps` (passing a builder with `.On(conn)` fails closed with `userstamps.ErrBuilderConnectionOverride`).

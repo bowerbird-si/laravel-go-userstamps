@@ -40,11 +40,13 @@ Pre-populated non-nil `CreatedBy` or `UpdatedBy` values on create, and pre-popul
 
 ## Soft deletes, restore, and force delete
 
-`go.laravel.com/model` v0.3.0 provides `db.Blueprint.SoftDeletes()` but no built-in model soft-delete helpers. `laraveluserstamps` detects soft-deleting models automatically when the struct declares a `DeletedAt *time.Time` field (or explicitly when the model implements `UsingSoftDeletes() bool` or `DeletedAtColumn() string`):
+With `go.laravel.com` v0.3.0, use `db.Blueprint.SoftDeletes()` to add the column and the helpers below for model soft deletes. Native model support is tracked in [Laravel for Go issue #210](https://github.com/laravel/go-framework/issues/210).
 
-- `laraveluserstamps.SoftDelete(ctx, &m)` sets `deleted_at` (and `updated_at` if present) and stamps `deleted_by` with a `WHERE id = ? AND deleted_at IS NULL` guard. It skips `UpdatingHook`, so `updated_by` is preserved. In-memory fields are mutated only when a row was updated (`affected > 0`).
+`laraveluserstamps` detects soft-deleting models automatically when the struct declares a `DeletedAt *time.Time` field. Implement `UsingSoftDeletes() bool` to override detection or `DeletedAtColumn() string` to name a custom column. The custom column must match a `*time.Time` field even when `UsingSoftDeletes()` returns false.
+
+- `laraveluserstamps.SoftDelete(ctx, &m)` sets `deleted_at` (and `updated_at` if present) and stamps `deleted_by` with a `WHERE id = ? AND deleted_at IS NULL` guard. It skips `UpdatingHook`, so `updated_by` is preserved. A true return means the row was updated. In-memory fields update after the outermost transaction commits.
 - `laraveluserstamps.Restore(ctx, &m)` runs inside a transaction guarded by `WHERE id = ? AND deleted_at IS NOT NULL`. When userstamping is active, it clears `deleted_by` (even as a guest) and updates `updated_by` (when authenticated). Restoring an untrashed record returns `(false, nil)` and preserves `updated_by`.
-- `laraveluserstamps.ForceDelete(ctx, &m)` runs inside a single transaction: on soft-deleting models with active userstamping, it persists `deleted_by` before `DELETE` (preserving an explicit or already-recorded database `deleted_by`) so `AFTER DELETE` triggers observe `OLD.deleted_by`. Missing rows return `*db.NotFoundError` without mutating `m`.
+- `laraveluserstamps.ForceDelete(ctx, &m)` runs inside a single transaction: on soft-deleting models with active userstamping, it persists `deleted_by` before `DELETE` (preserving an explicit or already-recorded database `deleted_by`) so `AFTER DELETE` triggers observe `OLD.deleted_by`. The pre-delete read locks the row on PostgreSQL and MySQL. SQLite serializes writers and omits the lock clause. In-memory stamps update after the outermost commit. Missing rows return `*db.NotFoundError`.
 - `laraveluserstamps.Trashed(&m)` reports whether `m`'s `deleted_at` field is non-nil.
 - `laraveluserstamps.Query[T]()` excludes soft-deleted rows (`WHERE deleted_at IS NULL`) automatically; wrap `OrWhere` conditions inside `WhereGroup(...)` so the live-row constraint applies to every branch. Use `laraveluserstamps.WithTrashed[T]()` or `laraveluserstamps.OnlyTrashed(...)` to include or isolate trashed rows.
 

@@ -122,6 +122,70 @@ func TestDeletingRollbackLeavesInMemoryDeletedByUnchanged(t *testing.T) {
 	}
 }
 
+func TestDeleteHelpersWaitForOutermostCommit(t *testing.T) {
+	for _, operation := range []struct {
+		name   string
+		remove func(context.Context, *softDeletesFoo) error
+	}{
+		{"soft delete", func(ctx context.Context, post *softDeletesFoo) error {
+			deleted, err := laraveluserstamps.SoftDelete(ctx, post)
+			if err == nil && !deleted {
+				return errors.New("soft delete did not update a row")
+			}
+			return err
+		}},
+		{"force delete", laraveluserstamps.ForceDelete[softDeletesFoo]},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			_, ctx := openTestSQLite(t)
+			post := softDeletesFoo{Bar: "outer transaction"}
+			if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &post); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			originalUpdatedAt := post.UpdatedAt
+			assertUnchanged := func() {
+				t.Helper()
+				if post.DeletedAt != nil || post.DeletedBy != nil || post.UpdatedAt != originalUpdatedAt {
+					t.Fatalf("delete mutated the model before commit: %+v", post)
+				}
+			}
+
+			rollback := errors.New("roll back caller transaction")
+			err := db.Transaction(laraveluserstamps.ActingAs(ctx, int64(2)), func(txCtx context.Context) error {
+				if err := operation.remove(txCtx, &post); err != nil {
+					return err
+				}
+				assertUnchanged()
+				return rollback
+			})
+			if !errors.Is(err, rollback) {
+				t.Fatalf("expected caller rollback, got %v", err)
+			}
+			assertUnchanged()
+			if snap := snapshotFooDB(t, ctx, post.ID); snap == nil || snap["trashed"] != false || snap["deleted_by"] != nil {
+				t.Fatalf("rollback did not restore the row: %v", snap)
+			}
+
+			err = db.Transaction(laraveluserstamps.ActingAs(ctx, int64(3)), func(txCtx context.Context) error {
+				if err := operation.remove(txCtx, &post); err != nil {
+					return err
+				}
+				assertUnchanged()
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("commit delete: %v", err)
+			}
+			if post.DeletedBy == nil || *post.DeletedBy != 3 {
+				t.Fatalf("committed delete should stamp actor 3: %+v", post)
+			}
+			if operation.name == "soft delete" && (post.DeletedAt == nil || post.UpdatedAt == originalUpdatedAt) {
+				t.Fatalf("committed soft delete should update timestamps: %+v", post)
+			}
+		})
+	}
+}
+
 type mixedWidthModel struct {
 	ID        int64
 	Bar       string
@@ -219,6 +283,67 @@ func TestBulkHardDeleteStableKeySetAndConnectionOverride(t *testing.T) {
 	)
 	if !errors.Is(err, userstamps.ErrBuilderConnectionOverride) {
 		t.Fatalf("expected ErrBuilderConnectionOverride, got %v", err)
+	}
+}
+
+func TestBulkHardDeleteRollsBackWhenTriggersSkipRows(t *testing.T) {
+	for _, event := range []string{"UPDATE", "DELETE"} {
+		t.Run(event, func(t *testing.T) {
+			conn, ctx := openTestSQLite(t)
+			// The skipped row follows one complete chunk and shares its chunk
+			// with another row that the trigger allows through.
+			const rowCount = 502
+			if _, err := conn.Unprepared(ctx, `
+				WITH RECURSIVE ids(id) AS (
+					SELECT 1 UNION ALL SELECT id + 1 FROM ids WHERE id < 502
+				)
+				INSERT INTO foos (id, bar) SELECT id, 'test' FROM ids
+			`); err != nil {
+				t.Fatalf("insert rows: %v", err)
+			}
+			if _, err := conn.Unprepared(ctx,
+				"CREATE TRIGGER skip_last_row BEFORE "+event+" ON foos "+
+					"WHEN OLD.id = 502 BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+				t.Fatalf("create trigger: %v", err)
+			}
+
+			affected, err := laraveluserstamps.DeleteWithUserstamps(
+				laraveluserstamps.ActingAs(ctx, int64(2)),
+				laraveluserstamps.Query[standardFoo]().OrderBy("id"),
+			)
+			if err == nil || affected != 0 {
+				t.Fatalf("delete with skipped %s should return (0, error), got (%d, %v)", event, affected, err)
+			}
+			count, err := db.Table("foos").WhereNull("deleted_by").Count(ctx)
+			if err != nil || count != rowCount {
+				t.Fatalf("expected %d unstamped rows after rollback, got (%d, %v)", rowCount, count, err)
+			}
+			auditCount, err := db.Table("delete_audit").Count(ctx)
+			if err != nil || auditCount != 0 {
+				t.Fatalf("expected no audit entries after rollback, got (%d, %v)", auditCount, err)
+			}
+		})
+	}
+}
+
+func TestBulkHardDeleteCountsDistinctRowsMatchedByJoin(t *testing.T) {
+	conn, ctx := openTestSQLite(t)
+	post := standardFoo{Bar: "joined row"}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &post); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := conn.Unprepared(ctx, "CREATE TEMP TABLE matches (label TEXT)"); err != nil {
+		t.Fatalf("create matches: %v", err)
+	}
+	if _, err := conn.Unprepared(ctx, "INSERT INTO matches (label) VALUES ('first'), ('second')"); err != nil {
+		t.Fatalf("insert matches: %v", err)
+	}
+	affected, err := laraveluserstamps.DeleteWithUserstamps(
+		laraveluserstamps.ActingAs(ctx, int64(2)),
+		laraveluserstamps.Query[standardFoo]().CrossJoin("matches"),
+	)
+	if err != nil || affected != 1 {
+		t.Fatalf("delete with duplicate joined keys: (%d, %v), want (1, nil)", affected, err)
 	}
 }
 
@@ -329,6 +454,36 @@ func TestMalformedDeletedAtColumnFailsClosed(t *testing.T) {
 	}
 	assertPanics("Query[typoDeletedAtFoo]", func() { _ = laraveluserstamps.Query[typoDeletedAtFoo]() })
 	assertPanics("Query[badIdentDeletedAtFoo]", func() { _ = laraveluserstamps.Query[badIdentDeletedAtFoo]() })
+}
+
+type disabledTypoDeletedAtFoo struct{ typoDeletedAtFoo }
+
+func (disabledTypoDeletedAtFoo) UsingSoftDeletes() bool { return false }
+
+type disabledWrongTypeDeletedAtFoo struct {
+	typoDeletedAtFoo
+	ArchivedAt time.Time
+}
+
+func (disabledWrongTypeDeletedAtFoo) UsingSoftDeletes() bool  { return false }
+func (disabledWrongTypeDeletedAtFoo) DeletedAtColumn() string { return "archived_at" }
+
+type disabledValidDeletedAtFoo struct{ typoDeletedAtFoo }
+
+func (disabledValidDeletedAtFoo) UsingSoftDeletes() bool  { return false }
+func (disabledValidDeletedAtFoo) DeletedAtColumn() string { return "deleted_at" }
+
+func TestDisabledSoftDeletesStillValidatesExplicitDeletedAtColumn(t *testing.T) {
+	_, ctx := openTestSQLite(t)
+	if _, err := laraveluserstamps.DeleteWithUserstamps(ctx, model.Query[disabledTypoDeletedAtFoo]()); !errors.Is(err, userstamps.ErrMissingColumn) {
+		t.Fatalf("missing explicit column: expected ErrMissingColumn, got %v", err)
+	}
+	if _, err := laraveluserstamps.DeleteWithUserstamps(ctx, model.Query[disabledWrongTypeDeletedAtFoo]()); !errors.Is(err, userstamps.ErrMissingColumn) {
+		t.Fatalf("wrong explicit column type: expected ErrMissingColumn, got %v", err)
+	}
+	if _, err := laraveluserstamps.SoftDelete(ctx, &disabledValidDeletedAtFoo{}); !errors.Is(err, userstamps.ErrSoftDeletesNotEnabled) {
+		t.Fatalf("valid disabled soft deletes: expected ErrSoftDeletesNotEnabled, got %v", err)
+	}
 }
 
 type syncAuditJob struct {

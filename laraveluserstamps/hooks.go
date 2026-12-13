@@ -254,6 +254,7 @@ func stampPreDeleteInTx(
 	err = db.Table(meta.table).
 		Select(deletedByCol).
 		Where(meta.keyField.Column, "=", keyVal).
+		LockForUpdate().
 		FirstInto(ctx, &existing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reflect.Value{}, false, false, nil
@@ -308,8 +309,8 @@ func stampPreDeleteInTx(
 		return candidate, true, true, nil
 	}
 
-	// Another concurrent writer stamped deleted_by between our SELECT and UPDATE;
-	// re-read the winning DB value so the model reflects persisted truth.
+	// The guarded UPDATE changed no rows. Re-read the stored value in case
+	// a trigger supplied a stamp or skipped the UPDATE.
 	var winner any
 	err = db.Table(meta.table).
 		Select(deletedByCol).

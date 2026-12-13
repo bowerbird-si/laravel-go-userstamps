@@ -37,26 +37,25 @@ type SoftDeleter interface {
 // use a custom soft-delete timestamp column name instead of "deleted_at".
 //
 // The returned column name must pass [userstamps.ValidateColumnName] and match
-// a *time.Time field on the model struct; invalid metadata fails closed so a
-// soft-deleting model can never silently fall back to hard deletes.
+// a *time.Time field on the model struct, including when UsingSoftDeletes
+// returns false.
 type DeletedAtColumnConfigurer interface {
 	DeletedAtColumn() string
 }
 
 type modelMeta struct {
-	typ              reflect.Type
-	table            string
-	keyField         db.Field
-	hasKey           bool
-	byColumn         map[string]db.Field
-	fieldTypes       map[string]reflect.Type
-	updatedAtCol     string
-	hasUpdatedAt     bool
-	deletedAtCol     string
-	hasDeletedAt     bool
-	softDeletes      bool
-	explicitDelAtCol bool
-	softDeleteErr    error
+	typ           reflect.Type
+	table         string
+	keyField      db.Field
+	hasKey        bool
+	byColumn      map[string]db.Field
+	fieldTypes    map[string]reflect.Type
+	updatedAtCol  string
+	hasUpdatedAt  bool
+	deletedAtCol  string
+	hasDeletedAt  bool
+	softDeletes   bool
+	softDeleteErr error
 }
 
 var metaCache sync.Map // reflect.Type -> *modelMeta
@@ -82,8 +81,8 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 	if named, ok := zeroPtr.(interface{ TableName() string }); ok {
 		m.table = named.TableName()
 	}
-	if dac, ok := zeroPtr.(DeletedAtColumnConfigurer); ok {
-		m.explicitDelAtCol = true
+	dac, explicitDelAtCol := zeroPtr.(DeletedAtColumnConfigurer)
+	if explicitDelAtCol {
 		col := dac.DeletedAtColumn()
 		if err := userstamps.ValidateColumnName(col); err != nil {
 			m.softDeleteErr = fmt.Errorf("model %s DeletedAtColumn: %w", t.Name(), err)
@@ -113,20 +112,17 @@ func metaFor(t reflect.Type) (*modelMeta, error) {
 		}
 	}
 
+	m.softDeletes = explicitDelAtCol || m.hasDeletedAt
 	if sd, ok := zeroPtr.(SoftDeleter); ok {
 		m.softDeletes = sd.UsingSoftDeletes()
-		if m.softDeletes && m.softDeleteErr == nil && !m.hasDeletedAt {
+	}
+	if m.softDeleteErr == nil && !m.hasDeletedAt {
+		switch {
+		case explicitDelAtCol:
+			m.softDeleteErr = fmt.Errorf("%w: model %s declares DeletedAtColumn %q without a matching *time.Time field", userstamps.ErrMissingColumn, t.Name(), m.deletedAtCol)
+		case m.softDeletes:
 			m.softDeleteErr = fmt.Errorf("%w: model %s enables soft deletes but has no *time.Time column %q", userstamps.ErrMissingColumn, t.Name(), m.deletedAtCol)
 		}
-	} else if m.explicitDelAtCol {
-		// Explicit DeletedAtColumnConfigurer must name a *time.Time column;
-		// fail closed rather than silently treating a typo as hard-deleting.
-		m.softDeletes = true
-		if m.softDeleteErr == nil && !m.hasDeletedAt {
-			m.softDeleteErr = fmt.Errorf("%w: model %s declares DeletedAtColumn %q without a matching *time.Time field", userstamps.ErrMissingColumn, t.Name(), m.deletedAtCol)
-		}
-	} else {
-		m.softDeletes = m.hasDeletedAt
 	}
 
 	actual, _ := metaCache.LoadOrStore(t, m)

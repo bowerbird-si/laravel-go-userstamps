@@ -170,7 +170,9 @@ func UpdateWithUserstamps[T any](ctx context.Context, b *model.Builder[T], value
 //     primary keys once inside a single transaction, stamps deleted_by on those
 //     exact keys, and deletes those exact keys so filters on deleted_by or
 //     updated_at can never stamp a surviving row and AFTER DELETE triggers
-//     observe OLD.deleted_by.
+//     observe OLD.deleted_by. If either statement affects fewer or more rows
+//     than expected, the transaction rolls back and the function returns zero
+//     and an error.
 //   - If b overrides its connection via Builder.On(conn) to a different
 //     connection than ctx during a stamped hard delete, DeleteWithUserstamps
 //     fails closed with [userstamps.ErrBuilderConnectionOverride]; bind the
@@ -251,32 +253,51 @@ func DeleteWithUserstamps[T any](ctx context.Context, b *model.Builder[T]) (int6
 		return 0, userstamps.ErrBuilderConnectionOverride
 	}
 
-	var affected int64
-	err = db.Transaction(ctx, func(txCtx context.Context) error {
+	return db.TransactionValue(ctx, func(txCtx context.Context) (int64, error) {
 		keys, err := b.Pluck[any](txCtx, meta.keyField.Column)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if len(keys) == 0 {
-			return nil
-		}
-		for chunk := range slices.Chunk(keys, bulkKeyChunkSize) {
-			if _, err := db.Table(meta.table).
-				WhereIn(meta.keyField.Column, chunk).
-				Update(txCtx, db.Values{cfg.DeletedBy: actorVal}); err != nil {
-				return err
-			}
-			n, err := db.Table(meta.table).
-				WhereIn(meta.keyField.Column, chunk).
-				Delete(txCtx)
+		var affected int64
+		for chunk := range slices.Chunk(uniqueDeleteKeys(keys), bulkKeyChunkSize) {
+			targets := db.Table(meta.table).WhereIn(meta.keyField.Column, chunk)
+			stamped, err := targets.Update(txCtx, db.Values{cfg.DeletedBy: actorVal})
 			if err != nil {
-				return err
+				return 0, err
 			}
-			affected += n
+			expected := int64(len(chunk))
+			if stamped != expected {
+				return 0, fmt.Errorf("userstamps: bulk hard delete expected to stamp %d rows, stamped %d", expected, stamped)
+			}
+			deleted, err := targets.Delete(txCtx)
+			if err != nil {
+				return 0, err
+			}
+			if deleted != expected {
+				return 0, fmt.Errorf("userstamps: bulk hard delete expected to delete %d rows, deleted %d", expected, deleted)
+			}
+			affected += deleted
 		}
-		return nil
+		return affected, nil
 	})
-	return affected, err
+}
+
+// Joins and unions can return the same primary key more than once.
+func uniqueDeleteKeys(keys []any) []any {
+	type binaryKey string
+	seen := make(map[any]struct{}, len(keys))
+	unique := keys[:0]
+	for _, key := range keys {
+		identity := key
+		if bytes, ok := key.([]byte); ok {
+			identity = binaryKey(bytes)
+		}
+		if _, ok := seen[identity]; !ok {
+			seen[identity] = struct{}{}
+			unique = append(unique, key)
+		}
+	}
+	return unique
 }
 
 func builderHasConnectionOverride[T any](b *model.Builder[T]) bool {
