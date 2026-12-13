@@ -259,11 +259,28 @@ func stampPreDeleteInTx(
 	inMemTrashed bool,
 ) (persisted reflect.Value, hasPersisted bool, found bool, err error) {
 	var existing any
-	err = db.Table(meta.table).
-		Select(deletedByCol).
-		Where(meta.keyField.Column, "=", keyVal).
-		LockForUpdate().
-		FirstInto(ctx, &existing)
+	var dbDeletedAt any
+	if meta.hasDeletedAt {
+		var row struct {
+			DeletedBy any `db:"deleted_by"`
+			DeletedAt any `db:"deleted_at"`
+		}
+		err = db.Table(meta.table).
+			Select(deletedByCol+" as deleted_by", meta.deletedAtCol+" as deleted_at").
+			Where(meta.keyField.Column, "=", keyVal).
+			LockForUpdate().
+			FirstInto(ctx, &row)
+		if err == nil {
+			existing = row.DeletedBy
+			dbDeletedAt = row.DeletedAt
+		}
+	} else {
+		err = db.Table(meta.table).
+			Select(deletedByCol).
+			Where(meta.keyField.Column, "=", keyVal).
+			LockForUpdate().
+			FirstInto(ctx, &existing)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return reflect.Value{}, false, false, nil
 	}
@@ -284,20 +301,7 @@ func stampPreDeleteInTx(
 	// DB deleted_by is currently NULL: prefer explicit in-memory DeletedBy if set,
 	// unless m still carries stale pre-restore delete fields (in-memory deleted_at
 	// non-nil while DB deleted_at is NULL, such as after Restore in the same tx).
-	staleFromRestore := false
-	if meta.hasDeletedAt && inMemTrashed {
-		var dbDeletedAt any
-		if datErr := db.Table(meta.table).
-			Select(meta.deletedAtCol).
-			Where(meta.keyField.Column, "=", keyVal).
-			FirstInto(ctx, &dbDeletedAt); datErr != nil {
-			if errors.Is(datErr, sql.ErrNoRows) {
-				return reflect.Value{}, false, false, nil
-			}
-			return reflect.Value{}, false, true, datErr
-		}
-		staleFromRestore = dbDeletedAt == nil
-	}
+	staleFromRestore := meta.hasDeletedAt && inMemTrashed && dbDeletedAt == nil
 	var candidate reflect.Value
 	var hasCandidate bool
 	if !staleFromRestore && !isStampUnset(inMemField) {

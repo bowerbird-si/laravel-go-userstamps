@@ -268,19 +268,22 @@ func DeleteWithUserstamps[T any](ctx context.Context, b *model.Builder[T]) (int6
 			expected := int64(len(chunk))
 			if stamped != expected {
 				// MySQL with clientFoundRows=false reports 0 changed rows for rows
-				// that already hold actorVal in deleted_by. Confirm that every row
-				// in the chunk now holds actorVal before proceeding, while still
+				// that already hold actorVal in deleted_by. Use a locking read (so
+				// InnoDB reads current committed/updated rows rather than an earlier
+				// snapshot, and PostgreSQL accepts FOR UPDATE without aggregates) to
+				// confirm every row in the chunk now holds actorVal, while still
 				// rolling back when a trigger (for example SQLite RAISE(IGNORE))
 				// prevented stamping.
 				verified, verifyErr := db.Table(meta.table).
 					WhereIn(meta.keyField.Column, chunk).
 					Where(cfg.DeletedBy, "=", actorVal).
-					Count(txCtx)
+					LockForUpdate().
+					Pluck[any](txCtx, meta.keyField.Column)
 				if verifyErr != nil {
 					return 0, verifyErr
 				}
-				if int64(verified) != expected {
-					return 0, fmt.Errorf("userstamps: bulk hard delete expected to stamp %d rows, stamped %d", expected, verified)
+				if int64(len(verified)) != expected {
+					return 0, fmt.Errorf("userstamps: bulk hard delete expected to stamp %d rows, stamped %d", expected, len(verified))
 				}
 			}
 			deleted, err := targets.Delete(txCtx)

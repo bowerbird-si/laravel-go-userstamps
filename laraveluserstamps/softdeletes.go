@@ -88,11 +88,27 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 		delType := meta.fieldTypes[cfg.DeletedBy]
 		// Ignore stale DeletedBy when m still carries an in-memory deleted_at
 		// (for example after Restore deferred its struct clear in the same tx).
-		if !isStampUnset(df) && !Trashed(m) {
+		// Check whether the DB row is actually active before resolving an actor so
+		// a repeated SoftDelete on an already-trashed row still returns (false, nil)
+		// without invoking the resolver.
+		trashedInMem := Trashed(m)
+		if !isStampUnset(df) && !trashedInMem {
 			vals[cfg.DeletedBy] = df.Interface()
 			deletedByVal = reflect.ValueOf(vals[cfg.DeletedBy])
 			setDeletedBy = true
 		} else {
+			if trashedInMem {
+				active, activeErr := db.Table(meta.table).
+					Where(meta.keyField.Column, "=", keyVal).
+					WhereNull(meta.deletedAtCol).
+					Exists(ctx)
+				if activeErr != nil {
+					return false, activeErr
+				}
+				if !active {
+					return false, nil
+				}
+			}
 			rawActor, err := ResolveUserID(ctx)
 			if err != nil {
 				return false, err

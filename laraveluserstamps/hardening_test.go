@@ -829,6 +829,23 @@ func TestSameStructLifecycleSequencesInOuterTransaction(t *testing.T) {
 	if snap := snapshotFooDB(t, ctx, m4.ID); snap["deleted_by"] != int64(5) {
 		t.Fatalf("DB deleted_by after Restore->Deleting = %v, want 5", snap["deleted_by"])
 	}
+
+	// 5. Repeated SoftDelete on an already-trashed row with a failing resolver must return (false, nil)
+	//    without invoking the resolver.
+	m5 := softDeletesFoo{Bar: "repeat-softdelete-failing-resolver"}
+	if err := model.Create(laraveluserstamps.ActingAs(ctx, int64(1)), &m5); err != nil {
+		t.Fatalf("create m5: %v", err)
+	}
+	if ok, err := laraveluserstamps.SoftDelete(laraveluserstamps.ActingAs(ctx, int64(2)), &m5); err != nil || !ok {
+		t.Fatalf("initial SoftDelete m5 = (%v, %v)", ok, err)
+	}
+	resolverErr := errors.New("resolver unavailable")
+	failCtx := laraveluserstamps.WithResolver(ctx, func(context.Context) (any, error) {
+		return nil, resolverErr
+	})
+	if ok, err := laraveluserstamps.SoftDelete(failCtx, &m5); err != nil || ok {
+		t.Fatalf("repeated SoftDelete with failing resolver = (%v, %v), want (false, nil)", ok, err)
+	}
 }
 
 func TestBulkHardDeleteAllowsAlreadyStampedRowWhenUpdateReportsZeroChanges(t *testing.T) {
