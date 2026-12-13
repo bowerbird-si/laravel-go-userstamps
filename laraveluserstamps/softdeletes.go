@@ -101,6 +101,7 @@ func SoftDelete[T any](ctx context.Context, m *T) (bool, error) {
 				active, activeErr := db.Table(meta.table).
 					Where(meta.keyField.Column, "=", keyVal).
 					WhereNull(meta.deletedAtCol).
+					LockForUpdate().
 					Exists(ctx)
 				if activeErr != nil {
 					return false, activeErr
