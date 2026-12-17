@@ -5,7 +5,7 @@ Install `laravel-go-userstamps`, add userstamps columns in a migration, wire the
 ## Prerequisites
 
 - Go 1.27 or newer
-- A Laravel for Go 0.3 application (`go.laravel.com v0.3.0`)
+- A Laravel for Go 0.3 application (`go.laravel.com v0.4.0`)
 
 ## Installation
 
