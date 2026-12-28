@@ -82,7 +82,7 @@ _, _ = laraveluserstamps.Restore(ctx, &post)
 
 Four abilities in [`parity.toml`](../parity.toml) are deliberately marked `diverged`:
 
-1. **Explicit updates on soft delete (`stamping.soft_delete_dirty_attributes`):** PHP's `Deleting::handle` calls `$model->save()`, which flushes unrelated dirty Eloquent attributes alongside `deleted_by`. Laravel for Go 0.3 models are plain structs without `$original` dirty tracking, so `SoftDelete` writes only `deleted_at`, `deleted_by`, and `updated_at` (guarded by `deleted_at IS NULL`). Persist other field edits explicitly with `model.Update` or `model.Save` before calling `SoftDelete`.
+1. **Explicit updates on soft delete (`stamping.soft_delete_dirty_attributes`):** PHP's `Deleting::handle` calls `$model->save()`, which flushes unrelated dirty Eloquent attributes alongside `deleted_by`. Laravel for Go v0.7.0 models are plain structs without `$original` dirty tracking, so `SoftDelete` writes only `deleted_at`, `deleted_by`, and `updated_at` (guarded by `deleted_at IS NULL`). Persist other field edits explicitly with `model.Update` or `model.Save` before calling `SoftDelete`.
 2. **Single resolver evaluation per write (`resolver.evaluation_count`):** PHP calls `Userstamps::getUserId()` once per unfilled column in `Creating` and twice in `Updating` (guard and assignment). Go evaluates the resolver at most once per write operation—and zero times on create when all enabled creation stamps are already set—preventing redundant work and inconsistent mid-operation values.
 3. **Statically typed user model (`relations.user_class`):** PHP resolves the user model class dynamically from `config('auth.providers.users.model')`. Go relationships are statically typed on your user model struct (`*User` on `model:"belongs_to,foreign_key=..."` or generic `Creator[User](ctx, &post)`).
 4. **No implicit `creator_id` fallback when a stamp column is disabled (`relations.null_column_fallback`):** When `CREATED_BY = null` in PHP, `$model->creator()` falls back to Eloquent's inferred `creator_id` foreign key. In Go, disabling a column (`CreatedBy: ""`) causes `Creator[User](ctx, &post)` to return `(nil, nil)`.
@@ -96,5 +96,5 @@ Four abilities in [`parity.toml`](../parity.toml) are deliberately marked `diver
 ## Migration traps
 
 - **Do not tag stamp columns `db:",default"`:** `go.laravel.com/model.Create` omits zero fields tagged `db:",default"`, which would allow a SQL column default to populate `created_by` on guest inserts instead of writing explicit `NULL`.
-- **Use `laraveluserstamps.Query[T]()` for soft-deleting models:** `model.Query[T]()` in `go.laravel.com` v0.3.0 does not add `WHERE deleted_at IS NULL` automatically.
+- **Use `laraveluserstamps.Query[T]()` for soft-deleting models:** `model.Query[T]()` in `go.laravel.com` v0.7.0 does not add `WHERE deleted_at IS NULL` automatically.
 - **No global mutable resolver:** replace static `Userstamps::resolveUsing(...)` calls in PHP tests with `laraveluserstamps.WithResolver(ctx, ...)` or per-app `laraveluserstamps.New(WithAppResolver(...))` so parallel `t.Parallel()` tests remain isolated.

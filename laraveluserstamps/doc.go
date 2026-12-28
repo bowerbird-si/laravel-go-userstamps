@@ -1,5 +1,5 @@
 // Package laraveluserstamps integrates github.com/bowerbird-si/laravel-go-userstamps
-// with Laravel for Go (go.laravel.com v0.3.0).
+// with Laravel for Go (go.laravel.com v0.7.0).
 //
 // It provides:
 //   - Model hook helpers ([Creating], [Updating], [Deleting]) for

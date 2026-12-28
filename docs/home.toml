@@ -1,5 +1,5 @@
 tagline = "Go port of wildside/userstamps: maintain created_by, updated_by and deleted_by columns in Laravel for Go."
-lead = "Automatically stamp created_by, updated_by, and deleted_by columns on Laravel for Go 0.3 models from the authenticated user or a custom resolver. Ships a framework-free core package plus a Laravel for Go adapter with soft deletes, restore, force delete, relationships, bulk query helpers, and all eight schema Blueprint helpers, verified against 60 shared PHP fixtures."
+lead = "Automatically stamp created_by, updated_by, and deleted_by columns on Laravel for Go v0.7.0 models from the authenticated user or a custom resolver. Ships a framework-free core package plus a Laravel for Go adapter with soft deletes, restore, force delete, relationships, bulk query helpers, and all eight schema Blueprint helpers, verified against 60 shared PHP fixtures."
 install = "go get github.com/bowerbird-si/laravel-go-userstamps"
 
 [[feature]]

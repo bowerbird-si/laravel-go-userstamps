@@ -40,7 +40,7 @@ Pre-populated non-nil `CreatedBy` or `UpdatedBy` values on create, and pre-popul
 
 ## Soft deletes, restore, and force delete
 
-With `go.laravel.com` v0.3.0, use `db.Blueprint.SoftDeletes()` to add the column and the helpers below for model soft deletes. Native model support is tracked in [Laravel for Go issue #210](https://github.com/laravel/go-framework/issues/210).
+With `go.laravel.com` v0.7.0, use `db.Blueprint.SoftDeletes()` to add the column and the helpers below for model soft deletes. Native model support is tracked in [Laravel for Go issue #210](https://github.com/laravel/go-framework/issues/210).
 
 `laraveluserstamps` detects soft-deleting models automatically when the struct declares a `DeletedAt *time.Time` field. Implement `UsingSoftDeletes() bool` to override detection or `DeletedAtColumn() string` to name a custom column. The custom column must match a `*time.Time` field even when `UsingSoftDeletes()` returns false.
 
